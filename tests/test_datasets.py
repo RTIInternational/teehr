@@ -147,3 +147,22 @@ def test_an_api_that_ignores_unit_is_refused_not_trusted(api):
     api.ignores_units = True
     result = run("datasets", "read", "results_kge_v1", "-p", "flood", "--unit", "L/s")
     assert result.exit_code != 0 and "doesn't convert to 'L/s'" in str(result.exception)
+
+
+def test_distinct_lists_combinations_with_their_rows(api, tmp_path):
+    import yaml
+
+    run("--api", API, "auth", "login")
+    rows = json.loads(run("-o", "json", "datasets", "distinct", "gauges",
+                          "-c", "state, huc2", "-f", "state = 'ME'").stdout)  # fmt: skip
+    assert rows == [{"state": "ME", "huc2": "01", "rows": 5},
+                    {"state": "ME", "huc2": None, "rows": 1}]  # fmt: skip
+    assert api.distinct_asked == {"columns": "state,huc2", "filter": "state = 'ME'"}
+    spec = tmp_path / "s.yaml"
+    spec.write_text(yaml.safe_dump({"inputs": {}}))
+    run("evaluations", "save", "kge", str(spec), "-p", "flood")
+    started = json.loads(run("-o", "json", "runs", "start", "kge", "-p", "flood", "--wait").stdout)
+    shown = run("runs", "distinct", started["id"], "-p", "flood", "-c", "primary_series_key")
+    assert shown.exit_code == 0, shown.output
+    assert "usgs-001" in shown.output and "rows" in shown.output
+    assert api.distinct_asked == {"columns": "primary_series_key"}

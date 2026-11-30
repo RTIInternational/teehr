@@ -1179,6 +1179,38 @@ def _columns(items: list[str] | None, flag: str) -> list[dict[str, Any]]:
 DERIVED_KINDS = ("percentiles", "climatology", "naive_scale")
 
 
+DistinctColumnsOpt = Annotated[
+    str,
+    typer.Option("--columns", "-c", help="Comma-separated columns whose combinations to list."),
+]
+
+
+def _print_distinct(found: dict[str, Any]) -> None:
+    """Each combination with its rows (a ``rows`` column)."""
+    names = found["columns"]
+    emit(
+        [{**dict(zip(names, v, strict=True)), "rows": n}
+         for v, n in zip(found["values"], found["counts"], strict=True)],
+        [*names, "rows"],
+    )  # fmt: skip
+
+
+@datasets.command("distinct")
+def datasets_distinct(
+    name: str,
+    columns: DistinctColumnsOpt,
+    project: DataProjectOpt = "public",
+    filter: FilterOpt = None,
+) -> None:
+    """Print the distinct combinations of some columns, with how many rows have each.
+
+    E.g. `teehr datasets distinct usgs_gages -c state_name`. Among the rows --filter
+    keeps; at most 10,000 combinations (narrow the filter for more).
+    """
+    owner, dataset = _split_ref(name, project)
+    _print_distinct(state.api().distinct(owner, dataset, _names(columns), filter=filter))
+
+
 @datasets.command("create")
 def datasets_create(
     name: str,
@@ -1371,6 +1403,26 @@ def runs_results(
         columns = ",".join(kept) if kept else None
     fetch = functools.partial(api.run_results, project, run_id, geometry=geometry)
     _read(fetch, columns, filter, limit, out, unit)
+
+
+@runs.command("distinct")
+def runs_distinct(
+    run_id: str,
+    project: ProjectOpt,
+    columns: DistinctColumnsOpt,
+    filter: FilterOpt = None,
+) -> None:
+    """Print the distinct combinations of some columns of a run's results.
+
+    Each with how many rows have it, e.g.
+    `teehr runs distinct RUN_ID -p platform -c lead_time_bin,flow`.
+    """
+    found = state.api().run_results_distinct(project, run_id, _names(columns), filter=filter)
+    _print_distinct(found)
+
+
+def _names(columns: str) -> list[str]:
+    return [c.strip() for c in columns.split(",") if c.strip()]
 
 
 def run() -> None:

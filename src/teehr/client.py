@@ -469,6 +469,45 @@ class Client:
             unit=unit,
         )  # fmt: skip
 
+    def distinct(
+        self, project: str, dataset: str, columns: list[str], *, filter: str | None = None
+    ) -> dict[str, Any]:
+        """List the distinct combinations of ``columns`` among a dataset's rows.
+
+        Among the rows ``filter`` keeps, each with its row count, in ascending order
+        (nulls last). Returns ``{"columns", "values", "counts", "snapshot_id"}``: ``values[i]`` is
+        one combination, in ``columns`` order, and ``counts[i]`` its rows.
+
+        Examples
+        --------
+        >>> found = client.distinct("public", "usgs_gages", ["state_name"])  # doctest: +SKIP
+        >>> dict(zip((v[0] for v in found["values"]), found["counts"]))  # doctest: +SKIP
+        {'Alabama': 160, 'Alaska': 108, ...}
+        """
+        return self._distinct(f"/v1/projects/{project}/datasets/{dataset}", columns, filter)
+
+    def run_results_distinct(
+        self, project: str, run_id: str, columns: list[str], *, filter: str | None = None
+    ) -> dict[str, Any]:
+        """As :meth:`distinct`, among a succeeded run's results.
+
+        Examples
+        --------
+        >>> client.run_results_distinct(  # doctest: +SKIP
+        ...     "platform", run_id, ["water_year", "quarter"], filter="grouping = 'quarter'"
+        ... )["values"]
+        [['2026', '2026-Q3'], ['2027', '2026-Q4']]
+        """
+        return self._distinct(f"/v1/projects/{project}/runs/{run_id}/results", columns, filter)
+
+    def _distinct(self, path: str, columns: list[str], filter: str | None) -> dict[str, Any]:
+        found: dict[str, Any] = self._request(
+            "GET",
+            f"{path}/distinct",
+            params={"columns": ",".join(columns), **_given(filter=filter)},
+        ).json()
+        return found
+
     def _pages(
         self,
         path: str,

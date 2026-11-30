@@ -229,6 +229,12 @@ class FakeAPI:
             run = self.runs.get(parts[1])
             if run is None:
                 return httpx.Response(404, json={"detail": "No such run"})
+            if parts[2:] == ["results", "distinct"]:
+                self.distinct_asked = dict(request.url.params)
+                return httpx.Response(200, json={
+                    "columns": ["primary_series_key"], "values": [["usgs-000"], ["usgs-001"]],
+                    "counts": [2, 1], "snapshot_id": 7,
+                })  # fmt: skip
             if parts[2:] == ["results"]:
                 if run["status"] != "succeeded":
                     return httpx.Response(409, json={"detail": f"The run is {run['status']}"})
@@ -288,6 +294,12 @@ class FakeAPI:
                  "created_at": "2026-11-19T00:00:00Z"}
             ])  # fmt: skip
         name, _, action = rest.strip("/").partition("/")
+        if (project, name, action) == ("public", "gauges", "distinct"):
+            self.distinct_asked = dict(request.url.params)
+            return httpx.Response(200, json={
+                "columns": ["state", "huc2"], "values": [["ME", "01"], ["ME", None]],
+                "counts": [5, 1], "snapshot_id": 3,
+            })  # fmt: skip
         if (project, name, action) == ("public", "gauges", "data"):
             return self._arrow_page(request, self.GAUGES)
         if name != "results_kge_v1" or project != "flood":
