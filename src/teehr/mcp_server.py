@@ -71,6 +71,26 @@ PAGES: dict[str, tuple[str, str, str]] = {
         "guide/dashboards.md", "guide-dashboards",
         "Dashboards, and how to write a dashboard spec: variables, panels, sources.",
     ),
+    "teehr://guide/web/overview": (
+        "guide/web/overview.md", "guide-web-overview",
+        "What TEEHR Cloud does, for users of the web app: projects, data, evaluations, "
+        "dashboards.",
+    ),
+    "teehr://guide/web/projects": (
+        "guide/web/projects.md", "guide-web-projects",
+        "The web app: projects, members and roles.",
+    ),
+    "teehr://guide/web/uploads": (
+        "guide/web/uploads.md", "guide-web-uploads", "The web app: uploading data.",
+    ),
+    "teehr://guide/web/evaluations": (
+        "guide/web/evaluations.md", "guide-web-evaluations",
+        "The web app: evaluation templates, the spec editor, versions, runs.",
+    ),
+    "teehr://guide/web/dashboards": (
+        "guide/web/dashboards.md", "guide-web-dashboards",
+        "The web app: creating and editing dashboards.",
+    ),
     "teehr://guide/uploads": (
         "guide/uploads.md", "guide-uploads",
         "How users load their own data (the CLI or web app: not these tools).",
@@ -129,9 +149,9 @@ Things that trip agents up:
   with validate_dashboard, then save it.
 
 The teehr://guide/... resources explain TEEHR to users (concepts, evaluations, reading
-data, dashboards): use them to answer how-to questions, and point users to the CLI or
-the web app for what these tools don't do (uploading data, managing projects, members
-and tokens).
+data, dashboards; teehr://guide/web/... the web app): use them to answer how-to
+questions, and point users to the CLI or the web app for what these tools don't do
+(uploading data, managing projects, members and tokens).
 
 Work only through these tools: they are everything a TEEHR user has. Don't inspect the
 platform behind them (clusters, pods, storage, query engines); run_status already gives a
