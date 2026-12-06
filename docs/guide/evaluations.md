@@ -296,7 +296,9 @@ What makes every run full is [above](#what-makes-every-run-full).
 ## Following runs
 
 ```
-teehr runs list nwm31_by_lead -p my_project     # newest first
+teehr runs list -p my_project                   # every evaluation's, newest first
+teehr runs list nwm31_by_lead -p my_project     # one evaluation's
+teehr runs list -p my_project -s failed -n 20   # only failed ones (-s is repeatable)
 teehr runs show <run id> -p my_project          # status, results table, rows, mode, pairs
 teehr runs logs <run id> -p my_project --follow # its log as it goes: plan, shards, writes
 teehr runs wait <run id> -p my_project

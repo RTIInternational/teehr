@@ -66,6 +66,15 @@ teehr runs list my_eval -p my_project
 
 `teehr evaluations show my_eval -p other > spec.yaml` copies a spec to start from.
 
+## Dashboards
+
+```
+teehr dashboards list -p my_project
+teehr dashboards show skill -p my_project > dash.yaml   # the spec, as YAML
+teehr dashboards save skill dash.yaml -p my_project     # checked first; new version if changed
+teehr dashboards delete skill -p my_project
+```
+
 ## Read data and results
 
 ```

@@ -166,3 +166,21 @@ def test_distinct_lists_combinations_with_their_rows(api, tmp_path):
     assert shown.exit_code == 0, shown.output
     assert "usgs-001" in shown.output and "rows" in shown.output
     assert api.distinct_asked == {"columns": "primary_series_key"}
+
+
+def test_coverage_summarises_a_dataset_from_its_metadata(api):
+    run("--api", API, "auth", "login")
+    result = runner.invoke(app, ["datasets", "coverage", "gauges", "--partitions"],
+                           env={"COLUMNS": "200"})  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "1200" in result.output and "value_time" in result.output
+    assert "2025-02-28" in result.output and "2025-01" in result.output
+    found = json.loads(run("-o", "json", "datasets", "coverage", "public.gauges").stdout)
+    assert found["partitions"][1] == {"partition": "2025-02", "rows": 500}
+
+
+def test_inventory_makes_sure_a_timeseries_has_one(api):
+    run("--api", API, "auth", "login")
+    result = run("datasets", "inventory", "gauges")
+    assert result.exit_code == 0, result.output
+    assert "gauges_inventory" in result.output
