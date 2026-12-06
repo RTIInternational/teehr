@@ -783,6 +783,17 @@ class Client:
         ).json()
         return found
 
+    def validate_dashboard(self, project: str, spec: dict[str, Any]) -> dict[str, Any]:
+        """Check a dashboard spec as saving would, without saving it.
+
+        Returns ``{"valid", "errors", "warnings", "sources"}``: ``sources`` is the run
+        each evaluation it reads would show; a warning names one with no succeeded run.
+        """
+        found: dict[str, Any] = self._request(
+            "POST", f"/v1/projects/{project}/dashboards/validate", json=spec
+        ).json()
+        return found
+
     def save_dashboard(self, project: str, name: str, spec: dict[str, Any]) -> dict[str, Any]:
         """Save a dashboard spec under a name (writers).
 

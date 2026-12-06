@@ -1556,6 +1556,25 @@ def _names(columns: str) -> list[str]:
     return [c.strip() for c in columns.split(",") if c.strip()]
 
 
+@app.command("mcp")
+def mcp_cmd() -> None:
+    """Serve TEEHR Cloud to an AI agent over MCP (stdio), as the signed-in user.
+
+    An MCP client (Claude Code, Claude Desktop, VS Code, Cursor) starts this; it isn't
+    run by hand. Needs the mcp extra: pip install "teehr[mcp]".
+    """
+    try:
+        from teehr import mcp_server
+    except ImportError as exc:
+        raise typer.BadParameter(
+            'the MCP server needs the mcp extra: pip install "teehr[mcp]"'
+        ) from exc
+    import logging
+
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    mcp_server.build_server(state.api()).run("stdio")
+
+
 def run() -> None:
     """Run the CLI with API errors shown as one line, not a traceback."""
     try:

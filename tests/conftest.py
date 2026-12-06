@@ -287,6 +287,13 @@ class FakeAPI:
                 for d in self.dashboards.values()
             ])  # fmt: skip
         name = parts[1]
+        if (method, name) == ("POST", "validate"):
+            spec = json.loads(request.content)
+            ok = "title" in spec
+            return httpx.Response(200, json={
+                "valid": ok, "errors": [] if ok else [{"loc": ["title"], "msg": "Field required"}],
+                "warnings": [], "sources": [],
+            })  # fmt: skip
         found = self.dashboards.get(name)
         if method == "PUT":
             spec = json.loads(request.content)
@@ -417,7 +424,10 @@ class FakeAPI:
             self.sent.append((method, path, body))
             if method == "DELETE":
                 return httpx.Response(204)
-            return httpx.Response(200, json={**project, "name": parts[2], **(body or {})})
+            kind = "system" if parts[2] in ("public", "platform") else "tenant"
+            return httpx.Response(
+                200, json={**project, "name": parts[2], "kind": kind, **(body or {})}
+            )
         if parts[3:] == ["provision"]:
             self.sent.append((method, path, body))
             return httpx.Response(200, json=project)
