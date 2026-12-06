@@ -139,7 +139,9 @@ def test_resources(server):
         "teehr://spec/schema", "teehr://spec/guide", "teehr://dashboard/schema",
         "teehr://metrics", "teehr://guide/overview", "teehr://guide/concepts",
         "teehr://guide/evaluations", "teehr://guide/reading", "teehr://guide/dashboards",
-        "teehr://guide/uploads",
+        "teehr://guide/uploads", "teehr://guide/web/overview", "teehr://guide/web/projects",
+        "teehr://guide/web/uploads", "teehr://guide/web/evaluations",
+        "teehr://guide/web/dashboards",
     }  # fmt: skip
     spec = json.loads(read(server, "teehr://spec/schema"))
     assert spec["title"] == "EvaluationSpec" and set(spec["$defs"]) == {"Inputs", "Input"}

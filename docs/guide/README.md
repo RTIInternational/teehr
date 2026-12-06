@@ -8,6 +8,18 @@ observations, or anything else that comes as time series.
 the `teehr` command-line tool, the `teehr` Python package, or HTTP directly (the interactive API
 docs are at `/docs` on the API's address).
 
+**The web app**, at your TEEHR Cloud's address:
+
+| Page | Read it to… |
+| --- | --- |
+| [Overview](web/overview.md) | See what TEEHR Cloud does and how projects, data, evaluations and dashboards fit |
+| [Projects and members](web/projects.md) | Create a project and add the people you work with |
+| [Uploading data](web/uploads.md) | Load your own timeseries, locations and crosswalks |
+| [Evaluations and runs](web/evaluations.md) | Start from a template, edit the spec, save and run it |
+| [Dashboards](web/dashboards.md) | Turn a run's results into maps, charts and tables |
+
+**The command line, Python and agents:**
+
 | Page | Read it to… |
 | --- | --- |
 | [Overview](overview.md) | See how the pieces fit together, with diagrams |
