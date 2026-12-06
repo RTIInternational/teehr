@@ -442,6 +442,28 @@ class Client:
         ).json()
         return writes
 
+    def coverage(self, project: str, dataset: str) -> dict[str, Any]:
+        """Summarise what a dataset's table holds, from its metadata alone (quick).
+
+        Rows, files and bytes; each timestamp column's first and last value; rows per
+        time partition.
+        """
+        found: dict[str, Any] = self._request(
+            "GET", f"/v1/projects/{project}/datasets/{dataset}/coverage"
+        ).json()
+        return found
+
+    def ensure_inventory(self, project: str, dataset: str) -> dict[str, Any]:
+        """Make sure a timeseries has its series inventory, creating it if it hasn't.
+
+        For timeseries registered before inventories were; system projects only. The
+        inventory is empty until the platform's refresh fills it.
+        """
+        record: dict[str, Any] = self._request(
+            "PUT", f"/v1/projects/{project}/datasets/{dataset}/inventory"
+        ).json()
+        return record
+
     def read(
         self,
         project: str,
@@ -468,6 +490,45 @@ class Client:
             f"/v1/projects/{project}/datasets/{dataset}/data", columns, filter, limit,
             unit=unit,
         )  # fmt: skip
+
+    def distinct(
+        self, project: str, dataset: str, columns: list[str], *, filter: str | None = None
+    ) -> dict[str, Any]:
+        """List the distinct combinations of ``columns`` among a dataset's rows.
+
+        Among the rows ``filter`` keeps, each with its row count, in ascending order
+        (nulls last). Returns ``{"columns", "values", "counts", "snapshot_id"}``: ``values[i]`` is
+        one combination, in ``columns`` order, and ``counts[i]`` its rows.
+
+        Examples
+        --------
+        >>> found = client.distinct("public", "usgs_gages", ["state_name"])  # doctest: +SKIP
+        >>> dict(zip((v[0] for v in found["values"]), found["counts"]))  # doctest: +SKIP
+        {'Alabama': 160, 'Alaska': 108, ...}
+        """
+        return self._distinct(f"/v1/projects/{project}/datasets/{dataset}", columns, filter)
+
+    def run_results_distinct(
+        self, project: str, run_id: str, columns: list[str], *, filter: str | None = None
+    ) -> dict[str, Any]:
+        """As :meth:`distinct`, among a succeeded run's results.
+
+        Examples
+        --------
+        >>> client.run_results_distinct(  # doctest: +SKIP
+        ...     "platform", run_id, ["water_year", "quarter"], filter="grouping = 'quarter'"
+        ... )["values"]
+        [['2026', '2026-Q3'], ['2027', '2026-Q4']]
+        """
+        return self._distinct(f"/v1/projects/{project}/runs/{run_id}/results", columns, filter)
+
+    def _distinct(self, path: str, columns: list[str], filter: str | None) -> dict[str, Any]:
+        found: dict[str, Any] = self._request(
+            "GET",
+            f"{path}/distinct",
+            params={"columns": ",".join(columns), **_given(filter=filter)},
+        ).json()
+        return found
 
     def _pages(
         self,
@@ -568,6 +629,28 @@ class Client:
         """List an evaluation's runs, newest first."""
         runs: list[dict[str, Any]] = self._request(
             "GET", f"/v1/projects/{project}/evaluations/{slug}/runs"
+        ).json()
+        return runs
+
+    def list_project_runs(
+        self,
+        project: str,
+        *,
+        status: list[str] | None = None,
+        limit: int | None = None,
+        before: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List the project's runs of every evaluation, newest first.
+
+        ``status``: only runs in these states (``queued``, ``running``, ``succeeded``,
+        ``failed``, ``cancelled``). ``before``: only runs started before this time (the
+        last run's ``created_at``: the next page).
+        """
+        params: dict[str, Any] = _given(limit=limit, before=before)
+        if status:
+            params["status"] = status
+        runs: list[dict[str, Any]] = self._request(
+            "GET", f"/v1/projects/{project}/runs", params=params
         ).json()
         return runs
 
@@ -683,6 +766,37 @@ class Client:
             "POST", f"/v1/projects/{project}/runs/{run_id}/cancel"
         ).json()
         return run
+
+    # --- dashboards ----------------------------------------------------------------
+
+    def list_dashboards(self, project: str) -> list[dict[str, Any]]:
+        """List the project's dashboards: name, title, version, the evaluations each reads."""
+        found: list[dict[str, Any]] = self._request(
+            "GET", f"/v1/projects/{project}/dashboards"
+        ).json()
+        return found
+
+    def get_dashboard(self, project: str, name: str) -> dict[str, Any]:
+        """Return a dashboard: its spec, and the run each evaluation it reads shows."""
+        found: dict[str, Any] = self._request(
+            "GET", f"/v1/projects/{project}/dashboards/{name}"
+        ).json()
+        return found
+
+    def save_dashboard(self, project: str, name: str, spec: dict[str, Any]) -> dict[str, Any]:
+        """Save a dashboard spec under a name (writers).
+
+        The API checks it first: the spec, and the evaluations and runs it names. A spec
+        that means the same as the saved one keeps its version.
+        """
+        saved: dict[str, Any] = self._request(
+            "PUT", f"/v1/projects/{project}/dashboards/{name}", json=spec
+        ).json()
+        return saved
+
+    def delete_dashboard(self, project: str, name: str) -> None:
+        """Delete a dashboard (its evaluations and runs stay)."""
+        self._request("DELETE", f"/v1/projects/{project}/dashboards/{name}")
 
     # --- projects ------------------------------------------------------------------
 

@@ -20,7 +20,7 @@ your own forecasts with public observations is an ordinary evaluation in your pr
 
 A **dataset** is one table. There are a few kinds:
 
-- **Timeseries:** values over time from one source, e.g. `usgs_streamflow` (observed) or
+- **Timeseries:** values over time from one source, e.g. `usgs_inst_streamflow` (observed) or
   `nwm31_short_range` (forecast). A timeseries holds **one variable, in one unit**, with one
   meaning per value; that's recorded on the dataset, not on every row:
   - **role:** `observed`, `simulated` or `forecast`;
@@ -77,8 +77,8 @@ erDiagram
     }
 ```
 
-`teehr datasets show public.usgs_streamflow` prints a dataset's metadata and columns;
-`teehr datasets read public.usgs_streamflow_series` its series.
+`teehr datasets show public.usgs_inst_streamflow` prints a dataset's metadata and columns;
+`teehr datasets read public.usgs_inst_streamflow_series` its series.
 
 ## Variables and units
 
@@ -138,7 +138,7 @@ in `pair: {relation: public.usgs_nwm31}`. It must link the series tables of the 
 inputs; a crosswalk for other series (say NWM 3.0's) is refused when you plan:
 
 ```
-pair.relation: relation 'public.usgs_nwm30' links public.usgs_streamflow_series to
+pair.relation: relation 'public.usgs_nwm30' links public.usgs_inst_streamflow_series to
 public.nwm30_short_range_series, not the primary input's series to every secondary's
 ```
 

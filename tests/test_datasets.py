@@ -147,3 +147,40 @@ def test_an_api_that_ignores_unit_is_refused_not_trusted(api):
     api.ignores_units = True
     result = run("datasets", "read", "results_kge_v1", "-p", "flood", "--unit", "L/s")
     assert result.exit_code != 0 and "doesn't convert to 'L/s'" in str(result.exception)
+
+
+def test_distinct_lists_combinations_with_their_rows(api, tmp_path):
+    import yaml
+
+    run("--api", API, "auth", "login")
+    rows = json.loads(run("-o", "json", "datasets", "distinct", "gauges",
+                          "-c", "state, huc2", "-f", "state = 'ME'").stdout)  # fmt: skip
+    assert rows == [{"state": "ME", "huc2": "01", "rows": 5},
+                    {"state": "ME", "huc2": None, "rows": 1}]  # fmt: skip
+    assert api.distinct_asked == {"columns": "state,huc2", "filter": "state = 'ME'"}
+    spec = tmp_path / "s.yaml"
+    spec.write_text(yaml.safe_dump({"inputs": {}}))
+    run("evaluations", "save", "kge", str(spec), "-p", "flood")
+    started = json.loads(run("-o", "json", "runs", "start", "kge", "-p", "flood", "--wait").stdout)
+    shown = run("runs", "distinct", started["id"], "-p", "flood", "-c", "primary_series_key")
+    assert shown.exit_code == 0, shown.output
+    assert "usgs-001" in shown.output and "rows" in shown.output
+    assert api.distinct_asked == {"columns": "primary_series_key"}
+
+
+def test_coverage_summarises_a_dataset_from_its_metadata(api):
+    run("--api", API, "auth", "login")
+    result = runner.invoke(app, ["datasets", "coverage", "gauges", "--partitions"],
+                           env={"COLUMNS": "200"})  # fmt: skip
+    assert result.exit_code == 0, result.output
+    assert "1200" in result.output and "value_time" in result.output
+    assert "2025-02-28" in result.output and "2025-01" in result.output
+    found = json.loads(run("-o", "json", "datasets", "coverage", "public.gauges").stdout)
+    assert found["partitions"][1] == {"partition": "2025-02", "rows": 500}
+
+
+def test_inventory_makes_sure_a_timeseries_has_one(api):
+    run("--api", API, "auth", "login")
+    result = run("datasets", "inventory", "gauges")
+    assert result.exit_code == 0, result.output
+    assert "gauges_inventory" in result.output

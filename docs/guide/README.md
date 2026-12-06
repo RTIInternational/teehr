@@ -16,6 +16,7 @@ docs are at `/docs` on the API's address).
 | [Uploading data](uploads.md) | Load your own CSV, Parquet or geospatial files into a project |
 | [Evaluations and runs](evaluations.md) | Write a spec, check it, save it, run it, and rerun it as data arrives |
 | [Reading data and results](reading.md) | Look at datasets and run results, or save them to files |
+| [Dashboards](dashboards.md) | Keep dashboards over your results as specs: list, copy, edit, save |
 | [Tokens and access](tokens.md) | Sign in on other computers, use tokens in scripts and CI, revoke them |
 | [Python](python.md) | Do all of the above from Python |
 

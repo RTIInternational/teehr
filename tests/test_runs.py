@@ -96,3 +96,63 @@ def test_run_logs_print_and_follow(api):
     api.log_polls = 0
     lines = json.loads(run("-o", "json", "uploads", "logs", "u1", "-p", "flood", "-F").stdout)
     assert [line["id"] for line in lines] == [1, 2, 3]
+
+
+def test_runs_list_covers_the_project_or_one_evaluation(api, tmp_path):
+    run("--api", API, "auth", "login")
+    run("evaluations", "save", "kge", spec_file(tmp_path), "-p", "flood")
+    run("evaluations", "save", "nse", spec_file(tmp_path, {**SPEC, "metrics": ["nse"]}),
+        "-p", "flood")  # fmt: skip
+    kge = json.loads(run("-o", "json", "runs", "start", "kge", "-p", "flood").stdout)["id"]
+    nse = json.loads(run("-o", "json", "runs", "start", "nse", "-p", "flood").stdout)["id"]
+    run("runs", "cancel", nse, "-p", "flood")
+
+    every = run("runs", "list", "-p", "flood")
+    assert every.exit_code == 0, every.output
+    assert kge in every.output and nse in every.output
+    failed = json.loads(
+        run("-o", "json", "runs", "list", "-p", "flood", "-s", "cancelled", "-n", "5").stdout
+    )
+    assert [r["id"] for r in failed] == [nse]
+    assert api.runs_asked.get_list("status") == ["cancelled"]
+    assert api.runs_asked["limit"] == "5"
+    one = json.loads(run("-o", "json", "runs", "list", "kge", "-p", "flood").stdout)
+    assert [r["id"] for r in one] == [kge]
+    none = json.loads(
+        run("-o", "json", "runs", "list", "kge", "-p", "flood", "-s", "failed").stdout
+    )
+    assert none == []
+
+
+DASHBOARD = {
+    "title": "Skill",
+    "panels": [{"id": "kge", "type": "map", "source": {"evaluation": "kge"}}],
+}
+
+
+def test_dashboards_save_show_list_delete(api, tmp_path):
+    run("--api", API, "auth", "login")
+    path = spec_file(tmp_path, DASHBOARD, "dash.yaml")
+    saved = run("dashboards", "save", "skill", path, "-p", "flood")
+    assert saved.exit_code == 0, saved.output
+    assert "version 1" in saved.output
+    again = run("dashboards", "save", "skill", path, "-p", "flood")
+    assert "version 1" in again.output  # the same spec keeps its version
+
+    listed = run("dashboards", "list", "-p", "flood")
+    assert "skill" in listed.output and "Skill" in listed.output
+
+    shown = run("dashboards", "show", "skill", "-p", "flood")
+    assert shown.exit_code == 0, shown.output
+    assert "kge: run run-1 (v1)" in shown.stderr
+    assert yaml.safe_load(shown.stdout) == DASHBOARD  # the spec alone: save it back
+
+    bad = run("dashboards", "save", "skill", spec_file(tmp_path, {"panels": []}, "bad.yaml"),
+              "-p", "flood")  # fmt: skip
+    assert isinstance(bad.exception, TeehrError)
+    assert "2 problems" in bad.exception.detail and "title: Field required" in bad.exception.detail
+
+    assert run("dashboards", "delete", "skill", "-p", "flood", "-y").exit_code == 0
+    assert api.dashboards == {}
+    gone = run("dashboards", "show", "skill", "-p", "flood")
+    assert isinstance(gone.exception, TeehrError)
