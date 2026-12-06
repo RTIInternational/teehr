@@ -44,6 +44,8 @@ class FakeAPI:
             assert "Authorization" not in request.headers
             self.staged[path] = request.read()
             return httpx.Response(200)
+        if (method, path) == ("GET", "/openapi.json"):  # public, like the API's
+            return httpx.Response(200, json=self.OPENAPI)
         if (method, path) == ("POST", "/v1/tokens/device"):
             self.started.append(json.loads(request.content))
             return httpx.Response(200, json={
@@ -321,6 +323,18 @@ class FakeAPI:
             del self.dashboards[name]
             return httpx.Response(204)
         return httpx.Response(200, json=found)
+
+    #: Enough of the API's OpenAPI document for schemas: a spec that refers to others.
+    OPENAPI: ClassVar[dict] = {"components": {"schemas": {
+        "EvaluationSpec": {"title": "EvaluationSpec", "type": "object", "properties": {
+            "inputs": {"$ref": "#/components/schemas/Inputs"}}},
+        "Inputs": {"type": "object", "properties": {
+            "primary": {"$ref": "#/components/schemas/Input"},
+            "secondary": {"type": "array", "items": {"$ref": "#/components/schemas/Input"}}}},
+        "Input": {"type": "object", "properties": {"dataset": {"type": "string"}}},
+        "DashboardSpec": {"title": "DashboardSpec", "type": "object"},
+        "Unrelated": {"type": "string"},
+    }}}  # fmt: skip
 
     #: results_kge_v1 in flood: 250 rows, served in pages.
     RESULTS: ClassVar[pa.Table] = pa.table({

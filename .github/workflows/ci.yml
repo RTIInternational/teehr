@@ -35,3 +35,6 @@ jobs:
         run: uv run mypy
       - name: Test
         run: uv run pytest
+      - name: Copied docs current
+        # teehr-core's spec guide at sync_core_docs.py's pin. Fix: run it and commit.
+        run: uv run python scripts/sync_core_docs.py --check
