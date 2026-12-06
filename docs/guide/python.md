@@ -22,14 +22,14 @@ pandas installed: `pip install pandas`).
 ```python
 obs = client.read(
     "public",
-    "usgs_streamflow",
+    "usgs_inst_streamflow",
     filter="series_key = 'usgs-01646500' AND value_time >= '2026-10-01'",
     columns=["value_time", "value"],
 )
 df = obs.to_pandas()
 
 datasets = client.list_datasets("public")
-client.get_dataset("public", "usgs_streamflow")  # kind, metadata, columns
+client.get_dataset("public", "usgs_inst_streamflow")  # kind, metadata, columns
 ```
 
 ## Evaluations and runs

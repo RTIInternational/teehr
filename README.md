@@ -80,8 +80,8 @@ teehr dashboards delete skill -p my_project
 ```
 teehr runs results <run id> -p my_project                       # the run's metrics
 teehr datasets list -p my_project                                # default project: public
-teehr datasets show public.usgs_streamflow
-teehr datasets read public.usgs_streamflow -n 20 -f "series_key = 'usgs-01646500'"
+teehr datasets show public.usgs_inst_streamflow
+teehr datasets read public.usgs_inst_streamflow -n 20 -f "series_key = 'usgs-01646500'"
 teehr datasets read pairs_my_eval_v1 -p my_project --out pairs.parquet   # every row
 ```
 

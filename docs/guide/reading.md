@@ -24,9 +24,9 @@ geometry out; `--no-geometry` leaves it (and `output.attributes`) out of files t
 
 ```
 teehr datasets list -p my_project                 # default: public
-teehr datasets show public.usgs_streamflow         # kind, metadata, columns
-teehr datasets read public.usgs_streamflow -n 20
-teehr datasets read public.usgs_streamflow -c series_key,value_time,value \
+teehr datasets show public.usgs_inst_streamflow         # kind, metadata, columns
+teehr datasets read public.usgs_inst_streamflow -n 20
+teehr datasets read public.usgs_inst_streamflow -c series_key,value_time,value \
   -f "series_key = 'usgs-01646500' AND value_time >= '2026-10-01'"
 teehr datasets read pairs_nwm31_by_lead_v1 -p my_project --out pairs.parquet
 ```
@@ -38,7 +38,7 @@ Pairs and state tables hold the latest run's.
 ## Write history
 
 ```
-teehr datasets writes public.usgs_streamflow -n 10
+teehr datasets writes public.usgs_inst_streamflow -n 10
 ```
 
 Each write to a dataset: when, by whom, the mode, rows, the months of data it touched, the unit
