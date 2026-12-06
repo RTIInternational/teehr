@@ -47,6 +47,11 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/teehr"]
 
+# The guide and the spec reference, for `teehr mcp` to give agents (teehr://guide/...).
+[tool.hatch.build.targets.wheel.force-include]
+"docs/guide" = "teehr/docs/guide"
+"docs/reference" = "teehr/docs/reference"
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"

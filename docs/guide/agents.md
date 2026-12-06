@@ -70,6 +70,11 @@ anything. Your agent may also ask you to approve each save or run.
 | Runs and results | `list_runs`, `run_status`, `results_distinct`, `get_results` |
 | Dashboards | `list_dashboards`, `get_dashboard`, `validate_dashboard`, `save_dashboard` |
 
+Besides the tools, the agent can read the evaluation and dashboard spec schemas (from the API it's
+connected to), the metrics reference, the spec guide, and these guide pages. Clients that show
+prompts offer four starting points: *How good is a forecast*, *Compare forecasts*, *Build a
+dashboard* and *Explain a run*.
+
 Reads return the first rows only (50 by default, 500 at most), so an agent never pulls a whole
 table into its context; it narrows them with columns and filters, and counts with
 `distinct_values`.

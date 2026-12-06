@@ -68,6 +68,32 @@ class Pending:
     slow_down: bool = False
 
 
+def _refs(schema: Any, prefix: str) -> Iterator[str]:
+    """Yield every ``$ref`` in a schema that starts with ``prefix``."""
+    if isinstance(schema, dict):
+        ref = schema.get("$ref")
+        if isinstance(ref, str) and ref.startswith(prefix):
+            yield ref
+        for value in schema.values():
+            yield from _refs(value, prefix)
+    elif isinstance(schema, list):
+        for value in schema:
+            yield from _refs(value, prefix)
+
+
+def _relinked(schema: Any, prefix: str) -> Any:
+    """Return a schema with its ``prefix`` references pointing into ``#/$defs/``."""
+    if isinstance(schema, dict):
+        return {
+            k: (v.replace(prefix, "#/$defs/") if k == "$ref" and isinstance(v, str)
+                else _relinked(v, prefix))
+            for k, v in schema.items()
+        }  # fmt: skip
+    if isinstance(schema, list):
+        return [_relinked(v, prefix) for v in schema]
+    return schema
+
+
 def _given(**values: Any) -> dict[str, Any]:
     """Keep the values that were given (not None)."""
     return {k: v for k, v in values.items() if v is not None}
@@ -782,6 +808,35 @@ class Client:
             "GET", f"/v1/projects/{project}/dashboards/{name}"
         ).json()
         return found
+
+    def schema(self, name: str) -> dict[str, Any]:
+        """Return a JSON Schema from the API's OpenAPI document, standalone.
+
+        ``name`` is a component, e.g. ``EvaluationSpec`` or ``DashboardSpec``: the schema
+        the API checks those against, with every schema it refers to in ``$defs``.
+
+        Examples
+        --------
+        >>> client.schema("EvaluationSpec")["title"]  # doctest: +SKIP
+        'EvaluationSpec'
+        """
+        components = self._request("GET", "/openapi.json", auth=False).json()["components"]
+        schemas: dict[str, Any] = components["schemas"]
+        if name not in schemas:
+            raise TeehrError(404, f"the API has no schema '{name}'")
+        prefix = "#/components/schemas/"
+        needed: dict[str, Any] = {}
+        todo = [name]
+        while todo:
+            current = todo.pop()
+            if current in needed:
+                continue
+            needed[current] = schemas[current]
+            todo.extend(r.removeprefix(prefix) for r in _refs(schemas[current], prefix))
+        root = _relinked(needed.pop(name), prefix)
+        if needed:
+            root["$defs"] = {k: _relinked(v, prefix) for k, v in sorted(needed.items())}
+        return root  # type: ignore[no-any-return]
 
     def validate_dashboard(self, project: str, spec: dict[str, Any]) -> dict[str, Any]:
         """Check a dashboard spec as saving would, without saving it.

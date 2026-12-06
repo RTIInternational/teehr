@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 pytest.importorskip("mcp")
 
 from teehr.cli import app
-from teehr.client import Client
+from teehr.client import Client, TeehrError
 from teehr.mcp_server import INSTRUCTIONS, MAX_ROWS, build_server
 from tests.conftest import API
 
@@ -42,7 +42,7 @@ def test_tools_are_flagged_read_or_write(server):
 def test_the_instructions_name_only_real_tools(server):
     tools = {t.name for t in asyncio.run(server.list_tools())}
     named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", INSTRUCTIONS))
-    tool_like = named - {"primary_series_key", "kling_gupta_efficiency"}
+    tool_like = named - {"primary_series_key", "kling_gupta_efficiency", "lead_time_bin"}
     assert tool_like <= tools, tool_like - tools
 
 
@@ -127,3 +127,49 @@ def test_data_discovery(server, api):
     assert "distinct_values" in no_inventory["problem"]
     projects = call(server, "list_projects")["projects"]
     assert projects[0]["name"] == "flood"
+
+
+def read(server, uri):
+    return next(iter(asyncio.run(server.read_resource(uri)))).content
+
+
+def test_resources(server):
+    uris = {str(r.uri) for r in asyncio.run(server.list_resources())}
+    assert uris == {
+        "teehr://spec/schema", "teehr://spec/guide", "teehr://dashboard/schema",
+        "teehr://metrics", "teehr://guide/overview", "teehr://guide/concepts",
+        "teehr://guide/evaluations", "teehr://guide/reading", "teehr://guide/dashboards",
+        "teehr://guide/uploads",
+    }  # fmt: skip
+    spec = json.loads(read(server, "teehr://spec/schema"))
+    assert spec["title"] == "EvaluationSpec" and set(spec["$defs"]) == {"Inputs", "Input"}
+    assert spec["$defs"]["Inputs"]["properties"]["primary"] == {"$ref": "#/$defs/Input"}
+    assert json.loads(read(server, "teehr://dashboard/schema"))["title"] == "DashboardSpec"
+    metrics = json.loads(read(server, "teehr://metrics"))
+    assert metrics[0]["aliases"] == ["kge"]
+    assert "## Writing a dashboard spec" in read(server, "teehr://guide/dashboards")
+    assert read(server, "teehr://spec/guide").startswith("<!-- Copied from RTIInternational")
+
+
+def test_every_resource_the_instructions_name_exists(server):
+    uris = {str(r.uri) for r in asyncio.run(server.list_resources())}
+    # Whole URIs only: not the "teehr://guide/..." that stands for them all.
+    named = set(re.findall(r"teehr://[a-z/]*[a-z](?![a-z/.])", INSTRUCTIONS))
+    assert named and named <= uris, named - uris
+
+
+def test_prompts(server):
+    prompts = {p.name: p for p in asyncio.run(server.list_prompts())}
+    assert set(prompts) == {"forecast_skill", "compare_forecasts", "build_dashboard", "explain_run"}
+    got = asyncio.run(server.get_prompt("explain_run", {"run_id": "r1", "project": "flood"}))
+    assert "run r1 in 'flood'" in got.messages[0].content.text
+
+
+def test_schema_is_standalone(api):
+    CliRunner().invoke(app, ["--api", API, "auth", "login"])
+    client = Client.from_config()
+    spec = client.schema("EvaluationSpec")
+    assert "#/components" not in json.dumps(spec) and "Unrelated" not in spec["$defs"]
+    assert "$defs" not in client.schema("DashboardSpec")
+    with pytest.raises(TeehrError, match="no schema 'Nope'"):
+        client.schema("Nope")

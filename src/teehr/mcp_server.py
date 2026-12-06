@@ -24,6 +24,7 @@ import functools
 import json
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
@@ -46,6 +47,51 @@ INVENTORY_COLUMNS = [
 #: Runs ``list_runs`` shows by default.
 RUNS_SHOWN = 20
 
+#: Guide pages served as resources: uri -> (path under docs/, name, description).
+PAGES: dict[str, tuple[str, str, str]] = {
+    "teehr://spec/guide": (
+        "reference/evaluation-spec.md", "spec-guide",
+        "How evaluation specs work: inputs, pairing, fields, filters, aggregation, output.",
+    ),
+    "teehr://guide/overview": (
+        "guide/overview.md", "guide-overview", "How TEEHR Cloud's pieces fit together.",
+    ),
+    "teehr://guide/concepts": (
+        "guide/concepts.md", "guide-concepts",
+        "Projects, datasets, series, evaluations, runs and results.",
+    ),
+    "teehr://guide/evaluations": (
+        "guide/evaluations.md", "guide-evaluations",
+        "Writing, checking, saving and running evaluations; reruns as data arrives.",
+    ),
+    "teehr://guide/reading": (
+        "guide/reading.md", "guide-reading", "Reading datasets and run results.",
+    ),
+    "teehr://guide/dashboards": (
+        "guide/dashboards.md", "guide-dashboards",
+        "Dashboards, and how to write a dashboard spec: variables, panels, sources.",
+    ),
+    "teehr://guide/uploads": (
+        "guide/uploads.md", "guide-uploads",
+        "How users load their own data (the CLI or web app: not these tools).",
+    ),
+}  # fmt: skip
+
+
+def _docs() -> Path:
+    """Return the docs folder: packaged in the wheel, or the repo's in a checkout."""
+    packaged = Path(__file__).parent / "docs"
+    return packaged if packaged.is_dir() else Path(__file__).resolve().parents[2] / "docs"
+
+
+def _page_reader(path: str) -> Callable[[], str]:
+    def read() -> str:
+        return (_docs() / path).read_text()
+
+    read.__name__ = Path(path).stem.replace("-", "_")
+    return read
+
+
 INSTRUCTIONS = """\
 TEEHR Cloud evaluates hydrologic forecasts and simulations against observations.
 
@@ -58,25 +104,34 @@ with which). Refer to another project's dataset in a spec as <project>.<dataset>
 
 To answer a question about forecast or simulation quality:
 1. Find the data: list_datasets, describe_dataset, then dataset_coverage (time span) and
-   list_series or distinct_values (what's in it). Prefer these to reading rows.
-2. Write an evaluation spec and check it with plan_evaluation; fix every error and
-   read its warnings. list_metrics names the metrics a spec can ask for.
+   list_series or distinct_values (what's in it). Prefer these to reading rows. Take
+   dataset names from list_datasets: names in the guides are examples.
+2. Write an evaluation spec. Read teehr://spec/guide (how specs work) and
+   teehr://spec/schema (every field); teehr://metrics lists the metrics. Check it with
+   plan_evaluation; fix every error and read its warnings.
 3. Save it (save_evaluation), run it (start_run), poll run_status until it ends.
-4. Read results: results_distinct first (what groupings and levels there are), then
+4. Read results: results_distinct first (what levels and groups there are), then
    get_results with columns and a filter.
 
 Things that trip agents up:
 - Results columns use full metric names (kling_gupta_efficiency); an alias such as kge
   works in a spec but isn't a column.
-- Results stack summary levels: the grouping column says which, and '(all)' is the
-  rolled-up one. Filter on it rather than mixing levels.
+- Results stack summary levels. The grouping column names each row's level (e.g. all,
+  lead_time_bin), and a level puts '(all)' in the columns it rolls up. Filter on grouping
+  rather than mixing levels.
 - Reads return the first rows only. Narrow them with columns and a filter (the API's
   expression language, e.g. primary_series_key = 'usgs-01646500'), and count with
   distinct_values, not by reading.
 - start_run is incremental: it computes only what changed. full=True recomputes
   everything; say so before starting one.
-- A dashboard shows its evaluations' latest succeeded runs: run them first, check the
-  spec with validate_dashboard, then save it.
+- A dashboard shows its evaluations' latest succeeded runs: run them first. Read
+  teehr://guide/dashboards (its spec section) and teehr://dashboard/schema, check the spec
+  with validate_dashboard, then save it.
+
+The teehr://guide/... resources explain TEEHR to users (concepts, evaluations, reading
+data, dashboards): use them to answer how-to questions, and point users to the CLI or
+the web app for what these tools don't do (uploading data, managing projects, members
+and tokens).
 
 Work only through these tools: they are everything a TEEHR user has. Don't inspect the
 platform behind them (clusters, pods, storage, query engines); run_status already gives a
@@ -426,7 +481,7 @@ def build_server(client: Client | None = None) -> MCPServer:
     ) -> Any:
         """Read a succeeded run's results (first ``limit`` rows, at most 500).
 
-        Narrow with ``columns`` and ``filter`` (e.g. "grouping = '(all)'"). ``unit``
+        Narrow with ``columns`` and ``filter`` (e.g. "grouping = 'all'"). ``unit``
         converts each metric as its kind allows. Geometry is left out.
         """
         shown = _rows(limit)
@@ -469,5 +524,93 @@ def build_server(client: Client | None = None) -> MCPServer:
         Saving a name that exists replaces that dashboard. Validate it first.
         """
         return refused(project) or _call(api.save_dashboard, project, dashboard, spec)
+
+    # -- references ----------------------------------------------------------------------
+    def schema(name: str) -> str:
+        try:
+            return json.dumps(api.schema(name), separators=(",", ":"))
+        except TeehrError as exc:
+            return json.dumps(_problem(exc))
+
+    @server.resource(
+        "teehr://spec/schema",
+        name="spec-schema",
+        description="JSON Schema of evaluation specs, as the connected API checks them.",
+        mime_type="application/json",
+    )
+    def spec_schema() -> str:
+        return schema("EvaluationSpec")
+
+    @server.resource(
+        "teehr://dashboard/schema",
+        name="dashboard-schema",
+        description="JSON Schema of dashboard specs, as the connected API checks them.",
+        mime_type="application/json",
+    )
+    def dashboard_schema() -> str:
+        return schema("DashboardSpec")
+
+    @server.resource(
+        "teehr://metrics",
+        name="metrics",
+        description="Every metric a spec can name: aliases, definition, formula (LaTeX), "
+        "parameters, result unit.",
+        mime_type="application/json",
+    )
+    def metrics() -> str:
+        return json.dumps(_call(api.list_metrics), separators=(",", ":"))
+
+    for uri, (path, name, description) in PAGES.items():
+        server.resource(uri, name=name, description=description, mime_type="text/markdown")(
+            _page_reader(path)
+        )
+
+    # -- prompts -------------------------------------------------------------------------
+    @server.prompt(title="How good is a forecast")
+    def forecast_skill(forecast: str, project: str, gages: str = "") -> str:
+        """Evaluate a forecast or simulation against observations, by lead time."""
+        where = f" at {gages}" if gages else ""
+        return (
+            f"How good is {forecast}{where}? Find the observations it pairs with (a crosswalk "
+            "in public), check the time span both cover, and write a spec that scores it by "
+            "gage and by lead time (if it's a forecast) with KGE, NSE and relative bias. "
+            f"Plan it, save it in {project!r}, run it, and when it succeeds, summarise: the "
+            "typical score, how it changes with lead time, and the gages where it does best "
+            "and worst."
+        )
+
+    @server.prompt(title="Compare forecasts")
+    def compare_forecasts(forecasts: str, project: str, gages: str = "") -> str:
+        """Compare forecasts or simulations against the same observations, fairly."""
+        where = f" at {gages}" if gages else ""
+        return (
+            f"Compare {forecasts}{where}. Score them against the same observations over the "
+            "same gages and period, so the comparison is fair, by gage and lead time. Plan "
+            f"the spec, save it in {project!r}, run it, and report which does better, by how "
+            "much, at which lead times, and where each struggles."
+        )
+
+    @server.prompt(title="Build a dashboard")
+    def build_dashboard(evaluation: str, project: str) -> str:
+        """Build a dashboard over an evaluation's results."""
+        return (
+            f"In {project!r}, build a dashboard for the evaluation {evaluation}. Check it has "
+            "a succeeded run (list_runs), then read its results' levels and columns "
+            "(results_distinct on grouping, then on the grouping columns). Read "
+            "teehr://guide/dashboards. Give it variables for the choices people will want "
+            "(a metric, a gage) and panels that answer the evaluation's question: a number "
+            "or two up top, a map if results have places, a metric by lead time, a table, "
+            "and a hydrograph of the chosen gage. Validate it, then save it."
+        )
+
+    @server.prompt(title="Explain a run")
+    def explain_run(run_id: str, project: str) -> str:
+        """Explain what a run computed, or why it failed."""
+        return (
+            f"Explain run {run_id} in {project!r}. Read its status and log (run_status) and "
+            "its evaluation's spec (get_evaluation). If it failed, say why in plain words and "
+            "what to change. If it succeeded, say what was evaluated, the headline numbers "
+            "and anything that stands out (gages, lead times, small samples)."
+        )
 
     return server
