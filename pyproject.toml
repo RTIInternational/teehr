@@ -27,6 +27,11 @@ teehr = "teehr.cli:run"
 [project.urls]
 Repository = "https://github.com/RTIInternational/teehr"
 
+[project.optional-dependencies]
+mcp = [
+    "mcp>=2.3",
+]
+
 [dependency-groups]
 dev = [
     "mypy>=1.13",
