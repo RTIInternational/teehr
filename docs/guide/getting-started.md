@@ -50,29 +50,29 @@ between them.
 
 ```
 teehr datasets list                                    # public's datasets
-teehr datasets show public.usgs_streamflow              # what it is: role, variable, unit, columns
+teehr datasets show public.usgs_inst_streamflow              # what it is: role, variable, unit, columns
 ```
 
 ```
-name: usgs_streamflow
+name: usgs_inst_streamflow
 kind: timeseries
 role: observed
 variable: streamflow
 unit: m3/s
 statistic: inst
 period: instant
-optional_columns: ["quality"]
-series_table: usgs_streamflow_series
-location_layer: usgs_gauges
+optional_columns: ["approval_status", "qualifier"]
+series_table: usgs_inst_streamflow_series
+location_layer: usgs_gages
 ...
 ```
 
 Its values, its series (the gages) and the crosswalk from the gages to NWM reaches:
 
 ```
-teehr datasets read public.usgs_streamflow -n 10
-teehr datasets read public.usgs_streamflow -f "series_key = 'usgs-01646500'" -n 50
-teehr datasets read public.usgs_streamflow_series
+teehr datasets read public.usgs_inst_streamflow -n 10
+teehr datasets read public.usgs_inst_streamflow -f "series_key = 'usgs-01646500'" -n 50
+teehr datasets read public.usgs_inst_streamflow_series
 teehr datasets read public.usgs_nwm31
 ```
 
@@ -97,7 +97,7 @@ version: 1
 name: nwm31-vs-usgs
 inputs:
   primary:
-    dataset: public.usgs_streamflow
+    dataset: public.usgs_inst_streamflow
   secondary:
     - dataset: public.nwm31_short_range
     - dataset: public.nwm31_medium_range_mem1

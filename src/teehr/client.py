@@ -442,6 +442,28 @@ class Client:
         ).json()
         return writes
 
+    def coverage(self, project: str, dataset: str) -> dict[str, Any]:
+        """Summarise what a dataset's table holds, from its metadata alone (quick).
+
+        Rows, files and bytes; each timestamp column's first and last value; rows per
+        time partition.
+        """
+        found: dict[str, Any] = self._request(
+            "GET", f"/v1/projects/{project}/datasets/{dataset}/coverage"
+        ).json()
+        return found
+
+    def ensure_inventory(self, project: str, dataset: str) -> dict[str, Any]:
+        """Make sure a timeseries has its series inventory, creating it if it hasn't.
+
+        For timeseries registered before inventories were; system projects only. The
+        inventory is empty until the platform's refresh fills it.
+        """
+        record: dict[str, Any] = self._request(
+            "PUT", f"/v1/projects/{project}/datasets/{dataset}/inventory"
+        ).json()
+        return record
+
     def read(
         self,
         project: str,
@@ -610,6 +632,28 @@ class Client:
         ).json()
         return runs
 
+    def list_project_runs(
+        self,
+        project: str,
+        *,
+        status: list[str] | None = None,
+        limit: int | None = None,
+        before: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List the project's runs of every evaluation, newest first.
+
+        ``status``: only runs in these states (``queued``, ``running``, ``succeeded``,
+        ``failed``, ``cancelled``). ``before``: only runs started before this time (the
+        last run's ``created_at``: the next page).
+        """
+        params: dict[str, Any] = _given(limit=limit, before=before)
+        if status:
+            params["status"] = status
+        runs: list[dict[str, Any]] = self._request(
+            "GET", f"/v1/projects/{project}/runs", params=params
+        ).json()
+        return runs
+
     def get_run(self, project: str, run_id: str) -> dict[str, Any]:
         """Return a run: status, and its result or error once it has ended."""
         run: dict[str, Any] = self._request("GET", f"/v1/projects/{project}/runs/{run_id}").json()
@@ -722,6 +766,37 @@ class Client:
             "POST", f"/v1/projects/{project}/runs/{run_id}/cancel"
         ).json()
         return run
+
+    # --- dashboards ----------------------------------------------------------------
+
+    def list_dashboards(self, project: str) -> list[dict[str, Any]]:
+        """List the project's dashboards: name, title, version, the evaluations each reads."""
+        found: list[dict[str, Any]] = self._request(
+            "GET", f"/v1/projects/{project}/dashboards"
+        ).json()
+        return found
+
+    def get_dashboard(self, project: str, name: str) -> dict[str, Any]:
+        """Return a dashboard: its spec, and the run each evaluation it reads shows."""
+        found: dict[str, Any] = self._request(
+            "GET", f"/v1/projects/{project}/dashboards/{name}"
+        ).json()
+        return found
+
+    def save_dashboard(self, project: str, name: str, spec: dict[str, Any]) -> dict[str, Any]:
+        """Save a dashboard spec under a name (writers).
+
+        The API checks it first: the spec, and the evaluations and runs it names. A spec
+        that means the same as the saved one keeps its version.
+        """
+        saved: dict[str, Any] = self._request(
+            "PUT", f"/v1/projects/{project}/dashboards/{name}", json=spec
+        ).json()
+        return saved
+
+    def delete_dashboard(self, project: str, name: str) -> None:
+        """Delete a dashboard (its evaluations and runs stay)."""
+        self._request("DELETE", f"/v1/projects/{project}/dashboards/{name}")
 
     # --- projects ------------------------------------------------------------------
 

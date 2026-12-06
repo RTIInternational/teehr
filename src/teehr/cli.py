@@ -44,6 +44,9 @@ evaluations = typer.Typer(
     help="Saved evaluations: specs under a name, versioned.", no_args_is_help=True
 )
 runs = typer.Typer(help="Runs of saved evaluations.", no_args_is_help=True)
+dashboards = typer.Typer(
+    help="Dashboards: panels over evaluations' results, kept as specs.", no_args_is_help=True
+)
 datasets = typer.Typer(
     help="Datasets: list, describe, read, create, write, delete.", no_args_is_help=True
 )
@@ -62,6 +65,7 @@ for sub, name in (
     (uploads, "uploads"),
     (evaluations, "evaluations"),
     (runs, "runs"),
+    (dashboards, "dashboards"),
     (variables, "variables"),
     (units, "units"),
     (periods, "periods"),
@@ -999,10 +1003,36 @@ def runs_start(
     _run_outcome(_run_waited(project, run, wait))
 
 
+class RunStatus(StrEnum):
+    """A run's state."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
 @runs.command("list")
-def runs_list(slug: str, project: ProjectOpt) -> None:
-    """List an evaluation's runs, newest first."""
-    emit(state.api().list_runs(project, slug), _RUN_COLUMNS)
+def runs_list(
+    project: ProjectOpt,
+    slug: Annotated[
+        str | None, typer.Argument(help="Just this evaluation's (default: every evaluation's).")
+    ] = None,
+    status: Annotated[
+        list[RunStatus] | None,
+        typer.Option("--status", "-s", help="Only runs in this state (repeatable)."),
+    ] = None,
+    limit: Annotated[int | None, typer.Option("--limit", "-n", min=1)] = None,
+) -> None:
+    """List the project's runs (or one evaluation's), newest first."""
+    states = [s.value for s in status or []]
+    if slug is None:
+        found = state.api().list_project_runs(project, status=states or None, limit=limit)
+    else:
+        found = [r for r in state.api().list_runs(project, slug)
+                 if not states or r["status"] in states][:limit]  # fmt: skip
+    emit(found, _RUN_COLUMNS)
 
 
 @runs.command("show")
@@ -1051,6 +1081,67 @@ def runs_logs(run_id: str, project: ProjectOpt, follow: FollowOpt = False) -> No
 def runs_cancel(run_id: str, project: ProjectOpt) -> None:
     """Stop a queued or running run."""
     emit(state.api().cancel_run(project, run_id), ["id", "status", "finished_at"])
+
+
+# -- dashboards ----------------------------------------------------------------------
+
+
+@dashboards.command("list")
+def dashboards_list(project: ProjectOpt) -> None:
+    """List the project's dashboards."""
+    emit(state.api().list_dashboards(project),
+         ["name", "title", "version", "evaluations", "updated_at", "updated_by_name"])  # fmt: skip
+
+
+@dashboards.command("show")
+def dashboards_show(name: str, project: ProjectOpt) -> None:
+    """Show a dashboard's spec (YAML), and the run it shows for each evaluation it reads.
+
+    `teehr dashboards show NAME -p PROJECT > dash.yaml` gives a spec to edit and save
+    back (or to start another from).
+    """
+    found = state.api().get_dashboard(project, name)
+    if state.output == Output.JSON:
+        emit(found)
+        return
+    notes.print(f"{name} version {found['version']}: {escape(found['title'])}")
+    for source in found.get("sources") or []:
+        run_id = source.get("run_id")
+        shown = (f"run {run_id} (v{source['run_version']})" if run_id
+                 else "no succeeded run yet")  # fmt: skip
+        notes.print(f"  {escape(source['evaluation'])}: {shown}")
+    if found.get("sources") == [] and found.get("evaluations"):
+        notes.print("  its spec no longer checks out: save a fixed one", style="yellow")
+    print(yaml.safe_dump(found["spec"], sort_keys=False), end="")
+
+
+@dashboards.command("save")
+def dashboards_save(
+    name: str,
+    spec: Annotated[
+        Path, typer.Argument(exists=True, dir_okay=False, help="The spec, as YAML or JSON.")
+    ],
+    project: ProjectOpt,
+) -> None:
+    """Save a dashboard spec under a name: new, the next version, or unchanged.
+
+    The API checks it first (the spec, and the evaluations and runs it names) and
+    lists every problem. A spec that means the same as the saved one keeps its version.
+    """
+    saved = state.api().save_dashboard(project, name, _spec(spec))
+    if state.output == Output.JSON:
+        emit(saved)
+        return
+    notes.print(f"{name}: saved, version {saved['version']}", style="green")
+
+
+@dashboards.command("delete")
+def dashboards_delete(name: str, project: ProjectOpt, yes: YesOpt = False) -> None:
+    """Delete a dashboard (the evaluations and runs it reads stay)."""
+    if not yes:
+        typer.confirm(f"Delete dashboard {name} in {project}?", abort=True)
+    state.api().delete_dashboard(project, name)
+    notes.print(f"Deleted {name}", style="green")
 
 
 # -- datasets ------------------------------------------------------------------------
@@ -1209,6 +1300,46 @@ def datasets_distinct(
     """
     owner, dataset = _split_ref(name, project)
     _print_distinct(state.api().distinct(owner, dataset, _names(columns), filter=filter))
+
+
+@datasets.command("coverage")
+def datasets_coverage(
+    name: str,
+    project: DataProjectOpt = "public",
+    partitions: Annotated[
+        bool, typer.Option("--partitions", help="Also the rows in each time partition.")
+    ] = False,
+) -> None:
+    """Summarise what a dataset holds: rows, size, time span (from metadata: quick).
+
+    E.g. `teehr datasets coverage usgs_inst_streamflow`. --partitions adds the rows
+    per month (or year) the table is partitioned by.
+    """
+    owner, dataset = _split_ref(name, project)
+    found = state.api().coverage(owner, dataset)
+    if state.output == Output.JSON:
+        emit(found)
+        return
+    shown = ("rows", "files", "bytes", "snapshot_id", "updated_at")
+    emit({k: found.get(k) for k in shown})
+    spans = found.get("time_ranges") or {}
+    if spans:
+        emit([{"column": c, **r} for c, r in spans.items()], ["column", "first", "last"])
+    if partitions:
+        emit(found.get("partitions") or [], ["partition", "rows"])
+
+
+@datasets.command("inventory")
+def datasets_inventory(name: str, project: DataProjectOpt = "public") -> None:
+    """Make sure a timeseries has its series inventory (system projects; admins).
+
+    For timeseries registered before inventories were: creates the inventory dataset
+    if it's missing. It stays empty until the platform's refresh fills it.
+    """
+    owner, dataset = _split_ref(name, project)
+    record = state.api().ensure_inventory(owner, dataset)
+    shown = ("name", "kind", "table", "description")
+    emit(record if state.output == Output.JSON else {k: record.get(k) for k in shown})
 
 
 @datasets.command("create")

@@ -66,13 +66,22 @@ teehr runs list my_eval -p my_project
 
 `teehr evaluations show my_eval -p other > spec.yaml` copies a spec to start from.
 
+## Dashboards
+
+```
+teehr dashboards list -p my_project
+teehr dashboards show skill -p my_project > dash.yaml   # the spec, as YAML
+teehr dashboards save skill dash.yaml -p my_project     # checked first; new version if changed
+teehr dashboards delete skill -p my_project
+```
+
 ## Read data and results
 
 ```
 teehr runs results <run id> -p my_project                       # the run's metrics
 teehr datasets list -p my_project                                # default project: public
-teehr datasets show public.usgs_streamflow
-teehr datasets read public.usgs_streamflow -n 20 -f "series_key = 'usgs-01646500'"
+teehr datasets show public.usgs_inst_streamflow
+teehr datasets read public.usgs_inst_streamflow -n 20 -f "series_key = 'usgs-01646500'"
 teehr datasets read pairs_my_eval_v1 -p my_project --out pairs.parquet   # every row
 ```
 

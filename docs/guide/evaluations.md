@@ -11,7 +11,7 @@ version: 1
 name: nwm31-vs-usgs-by-lead-time
 inputs:
   primary:
-    dataset: public.usgs_streamflow
+    dataset: public.usgs_inst_streamflow
   secondary:
     - dataset: public.nwm31_short_range
     - dataset: public.nwm31_medium_range_mem1
@@ -161,7 +161,7 @@ each aggregation stage's groups and columns:
 ```
 The spec plans.
 unit: [cft_i]/s
-  primary: public.usgs_streamflow (observed, streamflow, in m3/s)
+  primary: public.usgs_inst_streamflow (observed, streamflow, in m3/s)
   secondary: public.nwm31_short_range (forecast, streamflow, in m3/s)
   secondary: public.nwm31_medium_range_mem1 (forecast, streamflow, in m3/s)
   crosswalk: public.usgs_nwm31
@@ -267,18 +267,18 @@ timeseries' whole record: `climatology` (mean per series, day of year and hour),
 (each series' values at fixed percentiles; the 90th is the value not exceeded 90% of the time)
 and `naive_scale` (each series' mean absolute change over a lag). They're built by scheduled
 flows, usually monthly, and replaced whole; `public` has them for its observations as they're
-built, named `<observed>_<kind>`, e.g. `public.usgs_streamflow_percentiles`:
+built, named `<observed>_<kind>`, e.g. `public.usgs_inst_streamflow_percentiles`:
 
 ```
 teehr datasets list -p public                     # what's built
-teehr datasets show usgs_streamflow_percentiles -p public
+teehr datasets show usgs_inst_streamflow_percentiles -p public
 ```
 
 A spec names them in `from:`:
 
 ```yaml
 fields:
-  - {name: q90, fn: percentile, from: public.usgs_streamflow_percentiles, percentile: 90}
+  - {name: q90, fn: percentile, from: public.usgs_inst_streamflow_percentiles, percentile: 90}
 aggregate:
   - group_by: [primary_series_key]
     metrics:
@@ -296,7 +296,9 @@ What makes every run full is [above](#what-makes-every-run-full).
 ## Following runs
 
 ```
-teehr runs list nwm31_by_lead -p my_project     # newest first
+teehr runs list -p my_project                   # every evaluation's, newest first
+teehr runs list nwm31_by_lead -p my_project     # one evaluation's
+teehr runs list -p my_project -s failed -n 20   # only failed ones (-s is repeatable)
 teehr runs show <run id> -p my_project          # status, results table, rows, mode, pairs
 teehr runs logs <run id> -p my_project --follow # its log as it goes: plan, shards, writes
 teehr runs wait <run id> -p my_project

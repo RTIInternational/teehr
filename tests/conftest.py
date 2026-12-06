@@ -29,6 +29,7 @@ class FakeAPI:
         self.members = [{"subject": "sub-bob", "username": "bob", "role": "read",
                          "added_by": "alice", "added_at": "2026-11-19T00:00:00Z"}]  # fmt: skip
         self.runs: dict[str, dict] = {}
+        self.dashboards: dict[str, dict] = {}
 
     def _me(self, request):
         auth = request.headers.get("Authorization", "")
@@ -95,6 +96,8 @@ class FakeAPI:
         admin = self._admin(request, method, path)
         if admin is not None:
             return admin
+        if path.startswith("/v1/projects/flood/dashboards"):
+            return self._dashboards(request, method, path.removeprefix("/v1/projects/flood"))
         if "/datasets" in path:
             return self._datasets(request, method, path)
         if path.startswith(("/v1/projects/flood/evaluations", "/v1/projects/flood/runs")):
@@ -180,6 +183,11 @@ class FakeAPI:
                     "errors": [{"loc": ["body", "inputs"], "msg": "Field required"}],
                 })  # fmt: skip
             return httpx.Response(200, json=self.PLAN)
+        if parts == ["runs"] and method == "GET":
+            self.runs_asked = request.url.params
+            states = request.url.params.get_list("status")
+            return httpx.Response(200, json=[r for r in self.runs.values()
+                                             if not states or r["status"] in states])  # fmt: skip
         if parts == ["evaluations"] and method == "GET":
             return httpx.Response(200, json=[
                 {"slug": k, "version": len(v), "updated_at": "2026-11-19T00:00:00Z",
@@ -271,6 +279,42 @@ class FakeAPI:
             return httpx.Response(200, json=run)
         return httpx.Response(404, json={"detail": f"no route {method} {path}"})
 
+    def _dashboards(self, request, method, path):
+        parts = path.strip("/").split("/")  # dashboards[/<name>]
+        if parts == ["dashboards"]:
+            return httpx.Response(200, json=[
+                {k: v for k, v in d.items() if k not in ("spec", "sources")}
+                for d in self.dashboards.values()
+            ])  # fmt: skip
+        name = parts[1]
+        found = self.dashboards.get(name)
+        if method == "PUT":
+            spec = json.loads(request.content)
+            if "title" not in spec:
+                return httpx.Response(422, json={
+                    "detail": "2 problems",
+                    "errors": [{"loc": ["body", "title"], "msg": "Field required"},
+                               {"loc": ["body", "panels", 0, "source", "evaluation"],
+                                "msg": "no evaluation 'nope' in flood"}],
+                })  # fmt: skip
+            version = (found["version"] + (found["spec"] != spec)) if found else 1
+            evaluations = sorted({p["source"]["evaluation"] for p in spec.get("panels", [])
+                                  if p.get("source", {}).get("evaluation")})  # fmt: skip
+            self.dashboards[name] = {
+                "name": name, "title": spec["title"], "version": version, "spec": spec,
+                "evaluations": evaluations, "created_by": "alice", "created_at": "x",
+                "updated_by": "alice", "updated_by_name": "Alice", "updated_at": "x",
+                "sources": [{"evaluation": e, "evaluation_version": 2, "run_id": "run-1",
+                             "run_version": 1, "finished_at": "x"} for e in evaluations],
+            }  # fmt: skip
+            return httpx.Response(200, json=self.dashboards[name])
+        if found is None:
+            return httpx.Response(404, json={"detail": f"No dashboard '{name}'"})
+        if method == "DELETE":
+            del self.dashboards[name]
+            return httpx.Response(204)
+        return httpx.Response(200, json=found)
+
     #: results_kge_v1 in flood: 250 rows, served in pages.
     RESULTS: ClassVar[pa.Table] = pa.table({
         "primary_series_key": [f"usgs-{i:03d}" for i in range(250)],
@@ -299,6 +343,20 @@ class FakeAPI:
             return httpx.Response(200, json={
                 "columns": ["state", "huc2"], "values": [["ME", "01"], ["ME", None]],
                 "counts": [5, 1], "snapshot_id": 3,
+            })  # fmt: skip
+        if (project, name, action) == ("public", "gauges", "coverage"):
+            return httpx.Response(200, json={
+                "snapshot_id": 3, "updated_at": "2026-12-01T00:00:00Z", "rows": 1200,
+                "files": 4, "bytes": 52000,
+                "time_ranges": {"value_time": {"first": "2025-01-01T00:00:00Z",
+                                               "last": "2025-02-28T23:00:00Z"}},
+                "partitions": [{"partition": "2025-01", "rows": 700},
+                               {"partition": "2025-02", "rows": 500}],
+            })  # fmt: skip
+        if (project, name, action) == ("public", "gauges", "inventory") and method == "PUT":
+            return httpx.Response(200, json={
+                "name": "gauges_inventory", "kind": "inventory", "table": "public.gauges_inv",
+                "description": "Series inventory of gauges",
             })  # fmt: skip
         if (project, name, action) == ("public", "gauges", "data"):
             return self._arrow_page(request, self.GAUGES)

@@ -101,7 +101,7 @@ aren't in the layer). `teehr uploads logs <id>` shows each step.
 ```
 teehr uploads add gauges.geojson -p my_project --kind layer -y --wait
 teehr uploads add usgs_to_model.csv -p my_project --kind crosswalk \
-  --left public.usgs_streamflow --right my_model -y --wait
+  --left public.usgs_inst_streamflow --right my_model -y --wait
 ```
 
 - **Layers:** coordinates are reprojected to longitude/latitude (EPSG:4326). A file that doesn't
@@ -124,14 +124,14 @@ usgs-02087500,mymodel-2040
 teehr uploads add model_flows.csv -p my_project --kind timeseries --name my_model \
   --role simulated --variable streamflow --unit m3/s --statistic inst --timezone UTC -y --wait
 teehr uploads add usgs_to_model.csv -p my_project --kind crosswalk --name usgs_my_model \
-  --left public.usgs_streamflow --right my_model -y --wait
+  --left public.usgs_inst_streamflow --right my_model -y --wait
 ```
 
 Then a spec pairs them through it:
 
 ```yaml
 inputs:
-  primary: {dataset: public.usgs_streamflow}
+  primary: {dataset: public.usgs_inst_streamflow}
   secondary: [{dataset: my_model}]
 pair: {relation: usgs_my_model}
 ```
@@ -157,7 +157,7 @@ output:
   geometry: basin          # results come with each basin's polygon
 ```
 
-The gages' places come from the observed dataset's layer (`public.usgs_streamflow` has one).
+The gages' places come from the observed dataset's layer (`public.usgs_inst_streamflow` has one).
 
 Leading zeros in keys are kept (`01646500` stays text), whatever the file's columns look like.
 
