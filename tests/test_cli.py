@@ -108,6 +108,17 @@ def test_api_errors_are_one_line_not_a_traceback(api, monkeypatch, capsys):
     assert "Not signed in" in err and "Traceback" not in err
 
 
+def test_a_token_without_the_project_role_says_to_sign_in_again(api, monkeypatch, capsys):
+    run("--api", API, "auth", "login")
+    api.can_build = False
+    monkeypatch.setattr(sys, "argv", ["teehr", "datasets", "tiles", "gauges"])
+    with pytest.raises(SystemExit) as exit_:
+        cli.run()
+    assert exit_.value.code == 1
+    err = capsys.readouterr().err
+    assert "write role" in err and "teehr auth login" in err
+
+
 def test_json_output_is_parseable(api):
     run("--api", API, "auth", "login")
     result = run("-o", "json", "tokens", "list")

@@ -30,6 +30,7 @@ class FakeAPI:
                          "added_by": "alice", "added_at": "2026-11-19T00:00:00Z"}]  # fmt: skip
         self.runs: dict[str, dict] = {}
         self.dashboards: dict[str, dict] = {}
+        self.builds = []
 
     def _me(self, request):
         auth = request.headers.get("Authorization", "")
@@ -381,6 +382,8 @@ class FakeAPI:
             })  # fmt: skip
         if (project, name, action) == ("public", "gauges", "data"):
             return self._arrow_page(request, self.GAUGES)
+        if (project, name) == ("public", "gauges") and action in ("", "tiles", "tiles.pmtiles"):
+            return self._tiles(request, method, action)
         if name != "results_kge_v1" or project != "flood":
             return httpx.Response(404, json={"detail": f"No dataset '{name}'"})
         if action == "":
@@ -391,6 +394,54 @@ class FakeAPI:
                             {"name": "kge", "type": "float64"}],
             })  # fmt: skip
         return self._arrow_page(request, self.RESULTS)
+
+    #: The gauges layer's table snapshot and tiles archive (its builds: self.builds).
+    snapshot = 3
+    ARCHIVE = b"PMTiles" + bytes(range(256)) * 4096
+    can_build = True
+
+    def _tiles(self, request, method, action):
+        """A layer's tiles (ADR-0026): a build goes queued, running, succeeded by poll."""
+        built = [b for b in self.builds if b["status"] == "succeeded"]
+        if action == "":
+            tiles = built and {"snapshot_id": built[-1]["snapshot_id"], "features": 2,
+                               "bytes": len(self.ARCHIVE), "built_at": "2026-12-07T00:00:00Z",
+                               "kind": "point"}  # fmt: skip
+            return httpx.Response(200, json={
+                "name": "gauges", "kind": "layer", "table": "public.gauges",
+                "key_columns": ["location_key"], "description": "gauges",
+                "layer": {"source": "usgs", "tiles": tiles or None},
+                "columns": [{"name": "location_key", "type": "string"}],
+            })  # fmt: skip
+        if action == "tiles.pmtiles":
+            if not built:
+                return httpx.Response(404, json={"detail": "'gauges' has no tiles yet"})
+            return httpx.Response(200, content=self.ARCHIVE)
+        if method == "PUT":
+            if not self.can_build:
+                return httpx.Response(403, json={
+                    "detail": "Your access token doesn't carry your write role",
+                    "code": "token_refresh_required",
+                })  # fmt: skip
+            force = request.url.params.get("force") == "true"
+            if built and built[-1]["snapshot_id"] == self.snapshot and not force:
+                return httpx.Response(200, json={**built[-1], "current": True})
+            build = {"id": str(uuid.uuid4()), "status": "queued", "snapshot_id": None,
+                     "features": None, "bytes": None, "error": None,
+                     "created_at": "2026-12-07T00:00:00Z", "finished_at": None,
+                     "current": None}  # fmt: skip
+            self.builds.append(build)
+            return httpx.Response(202, json=build)
+        if not self.builds:
+            return httpx.Response(404, json={"detail": "No tiles build yet"})
+        build = self.builds[-1]
+        if build["status"] == "queued":
+            build["status"] = "running"
+        elif build["status"] == "running":
+            build.update(status="succeeded", snapshot_id=self.snapshot, features=2,
+                         bytes=len(self.ARCHIVE), finished_at="2026-12-07T00:01:00Z")  # fmt: skip
+        current = build["snapshot_id"] == self.snapshot if build["snapshot_id"] else None
+        return httpx.Response(200, json={**build, "current": current})
 
     def _arrow_page(self, request, table):
         """A page of ``table`` in Arrow, as the API serves reads (small pages)."""

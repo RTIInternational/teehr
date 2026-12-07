@@ -4,7 +4,7 @@ import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 from typer.testing import CliRunner
 
-from teehr import Client
+from teehr import Client, TeehrError
 from teehr.cli import app
 from tests.conftest import API
 
@@ -184,3 +184,74 @@ def test_inventory_makes_sure_a_timeseries_has_one(api):
     result = run("datasets", "inventory", "gauges")
     assert result.exit_code == 0, result.output
     assert "gauges_inventory" in result.output
+
+
+def test_tiles_build_waits_then_says_when_already_current(api):
+    run("--api", API, "auth", "login")
+    built = run("datasets", "tiles", "gauges")
+    assert built.exit_code == 0, built.output
+    assert "succeeded" in built.output and "1.0 MB" in built.output
+    assert len(api.builds) == 1
+    again = run("datasets", "tiles", "gauges")
+    assert again.exit_code == 0 and "already of the table's current snapshot" in again.output
+    assert len(api.builds) == 1  # nothing started
+    forced = run("-o", "json", "datasets", "tiles", "gauges", "--force", "--no-wait")
+    assert json.loads(forced.stdout)["status"] == "queued" and len(api.builds) == 2
+    status = run("-o", "json", "datasets", "tiles", "gauges", "--status")
+    assert json.loads(status.stdout)["status"] == "running"
+
+
+def test_tiles_sdk_builds_waits_and_downloads(api, tmp_path):
+    run("--api", API, "auth", "login")
+    client = Client.from_config()
+    seen = []
+    build = client.build_tiles("public", "gauges", wait=True, on_update=seen.append)
+    assert build["status"] == "succeeded" and build["current"] is True
+    assert [b["status"] for b in seen] == ["running", "succeeded"]
+    assert client.get_tiles("public", "gauges")["features"] == 2
+    path = client.download_tiles("public", "gauges", tmp_path / "g.pmtiles")
+    assert path.read_bytes() == api.ARCHIVE
+    assert not (tmp_path / "g.pmtiles.part").exists()
+
+
+def test_tiles_out_builds_only_if_needed(api, tmp_path):
+    run("--api", API, "auth", "login")
+    out = tmp_path / "g.pmtiles"
+    first = run("datasets", "tiles", "gauges", "--out", str(out))
+    assert first.exit_code == 0, first.output
+    assert out.read_bytes() == api.ARCHIVE and len(api.builds) == 1
+    out.unlink()
+    second = run("datasets", "tiles", "gauges", "--out", str(out))
+    assert second.exit_code == 0 and out.exists() and len(api.builds) == 1  # no build
+    assert "Wrote 1.0 MB" in second.output
+
+
+def test_tiles_out_falls_back_to_stale_tiles_when_it_cannot_build(api, tmp_path):
+    run("--api", API, "auth", "login")
+    run("datasets", "tiles", "gauges")
+    api.snapshot, api.can_build = 4, False  # the table changed; a reader can't rebuild
+    out = tmp_path / "g.pmtiles"
+    result = run("datasets", "tiles", "gauges", "--out", str(out))
+    assert result.exit_code == 0, result.output
+    assert out.exists() and "older snapshot" in result.output
+
+
+def test_tiles_errors(api, tmp_path):
+    run("--api", API, "auth", "login")
+    missing = run("datasets", "tiles", "gauges", "--status")
+    assert isinstance(missing.exception, TeehrError) and missing.exception.status == 404
+    api.can_build = False
+    refused = run("datasets", "tiles", "gauges")
+    assert refused.exception.code == "token_refresh_required"
+    out = tmp_path / "g.pmtiles"
+    nothing = run("datasets", "tiles", "gauges", "--out", str(out))
+    assert nothing.exception.status == 403  # no archive to fall back on: the refusal
+    assert not out.exists()
+
+
+def test_show_a_layer_says_its_tiles(api):
+    run("--api", API, "auth", "login")
+    assert "not built" in run("datasets", "show", "gauges").output
+    run("datasets", "tiles", "gauges")
+    shown = run("datasets", "show", "gauges").output
+    assert "2 features, 1.0 MB, of snapshot 3" in shown

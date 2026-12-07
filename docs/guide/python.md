@@ -30,6 +30,9 @@ df = obs.to_pandas()
 
 datasets = client.list_datasets("public")
 client.get_dataset("public", "usgs_inst_streamflow")  # kind, metadata, columns
+
+client.build_tiles("my_project", "huc10", wait=True)  # a layer's vector tiles (PMTiles)
+client.download_tiles("my_project", "huc10", "huc10.pmtiles")  # opens in QGIS
 ```
 
 ## Evaluations and runs
