@@ -198,21 +198,26 @@ To answer a question about forecast or simulation quality:
    sections of teehr://spec/guide you need; teehr://spec/schema has every field. Take
    dataset names from list_datasets. Check the spec with plan_evaluation; fix every error
    and read its warnings.
-4. Save it (save_evaluation), run it (start_run), poll run_status until it ends.
+4. Save it (save_evaluation), run it (start_run), poll run_status with log_lines=0
+   until it ends (read the log only if it fails).
 5. Read results: results_distinct first (what levels and groups there are), then
    get_results with columns, a filter and a sort.
 
 Things that trip agents up:
 - Results columns use full metric names (kling_gupta_efficiency); an alias such as kge
   works in a spec but isn't a column.
-- Results stack summary levels. The grouping column names each row's level (e.g. all,
-  lead_time_bin), and a level puts '(all)' in the columns it rolls up. Filter on grouping
-  rather than mixing levels.
+- Results can stack summary levels. Each row's grouping column names its level: 'all'
+  is the stage's group_by alone; a rollup level (e.g. lead_time_bin, water_year) adds its
+  column. A column a level doesn't group by holds '(all)'. list_evaluations shows each
+  level's columns. Filter on grouping rather than mixing levels.
 - Reads return the first rows only. Narrow them with columns and a filter (the API's
   expression language, e.g. primary_series_key = 'usgs-01646500'), and count with
   distinct_values, not by reading.
 - start_run is incremental: it computes only what changed. full=True recomputes
   everything; say so before starting one.
+- A dashboard reads only evaluations saved in its own project, never another project's
+  (platform's included). For a shared evaluation, say so and ask the user before copying
+  it into their project, which means a full run there.
 - A dashboard shows its evaluations' latest succeeded runs: run them first. Read
   teehr://guide/dashboards (its spec section) and teehr://dashboard/schema, check the spec
   with validate_dashboard, then save it.
@@ -341,15 +346,28 @@ def _evaluation_summary(spec: dict[str, Any]) -> dict[str, Any]:
         out["fields"] = fields
     if spec.get("filter"):
         out["filter"] = spec["filter"]
-    out["stages"] = [
-        {
-            "group_by": stage.get("group_by", []),
-            "metrics": [_metric_name(m) for m in stage.get("metrics") or []],
-        }
-        for stage in stages
-        if isinstance(stage, dict)
-    ]
+    out["stages"] = [_stage_summary(stage) for stage in stages if isinstance(stage, dict)]
     return out
+
+
+def _stage_summary(stage: dict[str, Any]) -> dict[str, Any]:
+    """Summarize a stage: its levels (each ``grouping`` value and its columns), its metrics.
+
+    ``rollup: [a, b]`` is SQL's ROLLUP: levels ``b`` (group_by + a + b), ``a`` (group_by + a)
+    and ``all`` (group_by alone). ``grouping_sets`` names each set by its last column.
+    """
+    group_by = list(stage.get("group_by") or [])
+    metrics = [_metric_name(m) for m in stage.get("metrics") or []]
+    rollup = stage.get("rollup") or []
+    sets = (
+        [rollup[:i] for i in range(len(rollup), -1, -1)] if rollup
+        else stage.get("grouping_sets") or None
+    )  # fmt: skip
+    if not sets:
+        return {"group_by": group_by, "metrics": metrics}
+    levels = {(s[-1] if s else "all"): group_by + [c for c in s if c not in group_by]
+              for s in sets}  # fmt: skip
+    return {"levels": levels, "metrics": metrics}
 
 
 def _mentions(summary: dict[str, Any], dataset: str) -> bool:
@@ -631,7 +649,12 @@ def build_server(client: Client | None = None) -> MCPServer:
         ``evaluation``: lower case letters, digits and _, starting with a letter.
         Saving a name that exists adds a version to that evaluation.
         """
-        return refused(project) or _call(api.save_evaluation, project, evaluation, spec)
+        saved = refused(project) or _call(api.save_evaluation, project, evaluation, spec)
+        if "problem" in saved:
+            return saved
+        plan = saved.get("plan") or {}
+        return {**_keep(saved, ("slug", "version", "changed")),
+                "warnings": plan.get("warnings") or []}  # fmt: skip
 
     @tool(_WRITE)
     def start_run(project: str, evaluation: str, full: bool = False) -> Any:
@@ -646,17 +669,20 @@ def build_server(client: Client | None = None) -> MCPServer:
         project: str | None = None,
         evaluation: str | None = None,
         status: str | None = None,
+        mine: bool = False,
         limit: int = RUNS_SHOWN,
     ) -> Any:
         """List runs, newest first: of one evaluation, a project's, or every project's.
 
-        Without ``project``, every project the user can see ("my last failed run":
-        status='failed'). ``status``: queued, running, succeeded, failed or cancelled.
+        Without ``project``, every project the user can see. ``mine``: only runs the user
+        started ("my last failed run": mine=true, status='failed'). ``status``: queued,
+        running, succeeded, failed or cancelled. Each run says who started it.
         """
-        keep = ("id", "project", "evaluation", "version", "status", "created_at",
-                "finished_at")  # fmt: skip
+        keep = ("id", "project", "evaluation", "version", "status", "created_by_name",
+                "created_at", "finished_at")  # fmt: skip
         shown = _rows(limit)
         try:
+            me = api.me().get("subject") if mine else None
             if evaluation and project:
                 runs = [r for r in api.list_runs(project, evaluation)
                         if not status or r.get("status") == status]  # fmt: skip
@@ -666,23 +692,31 @@ def build_server(client: Client | None = None) -> MCPServer:
                 runs = []
                 for name in projects:
                     found = api.list_project_runs(
-                        name, status=[status] if status else None, limit=shown
-                    )
+                        name, status=[status] if status else None,
+                        limit=MAX_ROWS if mine or evaluation else shown,
+                    )  # fmt: skip
                     runs += [{**r, "project": name} for r in found
                              if not evaluation or r.get("evaluation") == evaluation]  # fmt: skip
                 runs.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
         except TeehrError as exc:
             return _problem(exc)
+        if me:
+            runs = [r for r in runs if r.get("created_by") == me]
         return {"runs": _jsonable([_keep(r, keep) for r in runs[:shown]])}
 
     @tool(_READ)
-    def run_status(project: str, run_id: str) -> Any:
-        """Get a run's status, its result or error once ended, and the end of its log."""
+    def run_status(project: str, run_id: str, log_lines: int = LOG_TAIL) -> Any:
+        """Get a run's status, its result or error once ended, and the end of its log.
+
+        ``log_lines``: how many of the log's last lines (0: none, for polling).
+        """
         try:
             run = api.get_run(project, run_id)
             lines: list[dict[str, Any]] = []
-            for line in api.follow_logs(project, "runs", run_id, follow=False):
-                lines = [*lines[-(LOG_TAIL - 1) :], line]
+            keep = min(log_lines, MAX_ROWS)
+            if keep > 0:
+                for line in api.follow_logs(project, "runs", run_id, follow=False):
+                    lines = [*lines, line][-keep:]
         except TeehrError as exc:
             return _problem(exc)
         result = run.get("result")
@@ -782,7 +816,10 @@ def build_server(client: Client | None = None) -> MCPServer:
 
         Saving a name that exists replaces that dashboard. Validate it first.
         """
-        return refused(project) or _call(api.save_dashboard, project, dashboard, spec)
+        saved = refused(project) or _call(api.save_dashboard, project, dashboard, spec)
+        if "problem" in saved:
+            return saved
+        return _keep(saved, ("name", "title", "version", "evaluations", "sources"))
 
     # -- references ----------------------------------------------------------------------
     def schema(name: str) -> str:
@@ -878,7 +915,9 @@ def build_server(client: Client | None = None) -> MCPServer:
     def build_dashboard(evaluation: str, project: str) -> str:
         """Build a dashboard over an evaluation's results."""
         return (
-            f"In {project!r}, build a dashboard for the evaluation {evaluation}. Check it has "
+            f"In {project!r}, build a dashboard for the evaluation {evaluation}. A dashboard "
+            f"reads only evaluations saved in {project!r}: if this one is elsewhere (e.g. "
+            "platform), tell me and ask before copying it here and running it. Check it has "
             "a succeeded run (list_runs), then read its results' levels and columns "
             "(results_distinct on grouping, then on the grouping columns). Read "
             "teehr://guide/dashboards. Give it variables for the choices people will want "
