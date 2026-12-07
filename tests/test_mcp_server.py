@@ -33,8 +33,8 @@ def call(server, tool, /, **args):
 def test_tools_are_flagged_read_or_write(server):
     tools = {t.name: t for t in asyncio.run(server.list_tools())}
     writes = {name for name, t in tools.items() if not t.annotations.read_only_hint}
-    assert writes == {"save_evaluation", "start_run", "save_dashboard"}
-    assert len(tools) == 22
+    assert writes == {"save_evaluation", "copy_evaluation", "start_run", "save_dashboard"}
+    assert len(tools) == 23
     # No uploads or project administration: those stay in the CLI and the web app.
     assert not {n for n in tools if "upload" in n or "member" in n or "token" in n}
 
@@ -302,3 +302,37 @@ def test_saves_answer_briefly(server):
     dash = call(server, "save_dashboard", project="flood", dashboard="d",
                 spec={"title": "T", "panels": []})  # fmt: skip
     assert "spec" not in dash and dash["name"] == "d"
+
+
+def test_copy_evaluation_narrowed(server, api):
+    spec = {"inputs": {"primary": {"dataset": "public.usgs", "filter": "value > 0"},
+                       "secondary": [{"dataset": "public.a"}, {"dataset": "public.b"}]},
+            "pair": {"relation": "public.gauges"}, "metrics": ["kge"]}  # fmt: skip
+    call(server, "save_evaluation", project="flood", evaluation="shared", spec=spec)
+    copied = call(server, "copy_evaluation", from_project="flood", evaluation="shared",
+                  to_project="flood", name="mine", gages=["usgs-1"], secondary=["a"])  # fmt: skip
+    assert copied["copied_from"] == "flood.shared" and copied["version"] == 1
+    assert api.distinct_asked["filter"] == "left_key IN ('usgs-1')"
+    saved = api.evaluations["mine"][-1]
+    assert saved["name"] == "mine"
+    assert saved["inputs"]["primary"]["filter"] == "(value > 0) AND (series_key IN ('usgs-1'))"
+    # The fake crosswalk answers its distinct values: the first column's are the pairs.
+    assert saved["inputs"]["secondary"] == [
+        {"dataset": "public.a", "filter": "series_key IN ('ME')"}
+    ]
+    assert api.evaluations["shared"][-1]["inputs"]["secondary"][1] == {"dataset": "public.b"}
+    none = call(server, "copy_evaluation", from_project="flood", evaluation="shared",
+                to_project="flood", name="x", secondary=["zzz"])  # fmt: skip
+    assert "none of ['zzz']" in none["problem"]
+    refused = call(server, "copy_evaluation", from_project="flood", evaluation="shared",
+                   to_project="platform", name="x")  # fmt: skip
+    assert "system project" in refused["problem"]
+
+
+def test_run_status_waits_for_the_end(server, api, monkeypatch):
+    monkeypatch.setattr("teehr.mcp_server.WAIT_POLL_SECONDS", 0)
+    call(server, "save_evaluation", project="flood", evaluation="kge", spec=SPEC)
+    run = call(server, "start_run", project="flood", evaluation="kge")
+    done = call(server, "run_status", project="flood", run_id=run["id"],
+                wait_seconds=30, log_lines=0)  # fmt: skip
+    assert done["status"] == "succeeded" and done["result"] == {"rows": 7053, "mode": "full"}

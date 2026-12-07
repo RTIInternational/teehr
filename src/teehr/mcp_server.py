@@ -23,6 +23,7 @@ from __future__ import annotations
 import functools
 import json
 import re
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
@@ -33,7 +34,7 @@ import pyarrow as pa
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
-from teehr.client import Client, TeehrError
+from teehr.client import ENDED, Client, TeehrError
 
 __all__ = ["INSTRUCTIONS", "MAX_ROWS", "SAMPLE_ROWS", "build_server"]
 
@@ -50,9 +51,11 @@ INVENTORY_COLUMNS = [
 LOG_LINE_CHARS = 300
 #: Runs ``list_runs`` shows by default.
 RUNS_SHOWN = 20
-#: Parts of a run's result left out of run_status: bookkeeping an agent can't use (the
-#: snapshot of every input partition, tens of thousands of characters).
-RUN_RESULT_DROPPED = ("input_states",)
+#: Parts of a run's result run_status shows: the rest (snapshots of every input partition,
+#: bytes read) is bookkeeping an agent can't use, up to tens of thousands of characters.
+RUN_RESULT_KEPT = ("dataset", "rows", "shards", "mode", "why", "engine_version")
+#: Longest run_status waits for a run to end (wait_seconds), and how often it looks.
+WAIT_MOST_SECONDS, WAIT_POLL_SECONDS = 120, 5
 #: Columns read_rows shows when none are named; describe_dataset lists them all.
 DEFAULT_COLUMNS = 20
 #: Columns describe_dataset describes in full; past this, names and types only.
@@ -198,8 +201,8 @@ To answer a question about forecast or simulation quality:
    sections of teehr://spec/guide you need; teehr://spec/schema has every field. Take
    dataset names from list_datasets. Check the spec with plan_evaluation; fix every error
    and read its warnings.
-4. Save it (save_evaluation), run it (start_run), poll run_status with log_lines=0
-   until it ends (read the log only if it fails).
+4. Save it (save_evaluation), run it (start_run), then run_status with wait_seconds=60
+   and log_lines=0 until it ends (read the log only if it fails).
 5. Read results: results_distinct first (what levels and groups there are), then
    get_results with columns, a filter and a sort.
 
@@ -216,11 +219,21 @@ Things that trip agents up:
 - start_run is incremental: it computes only what changed. full=True recomputes
   everything; say so before starting one.
 - A dashboard reads only evaluations saved in its own project, never another project's
-  (platform's included). For a shared evaluation, say so and ask the user before copying
-  it into their project, which means a full run there.
+  (platform's included). For a shared evaluation, copy_evaluation is the way, and it
+  means a run in the user's project: offer a copy narrowed to what the user asked about
+  (their gages with gages, the forecasts they named with secondary) and say a
+  full copy runs over everything. Ask before copying.
 - A dashboard shows its evaluations' latest succeeded runs: run them first. Read
-  teehr://guide/dashboards (its spec section) and teehr://dashboard/schema, check the spec
-  with validate_dashboard, then save it.
+  teehr://guide/dashboards (its spec section; teehr://dashboard/schema only for a detail
+  the guide leaves out), check the spec with validate_dashboard, then save it.
+
+When a run fails, say which kind of problem it is:
+- the spec (a column, dataset or option it names is wrong): say what to change;
+- shared data in public or platform (an error about a dataset's contract or catalog):
+  nothing the user can fix; check with list_runs whether a later run of the same
+  evaluation succeeded, and if not, suggest reporting it;
+- the platform (out of memory, a lost pod, a timeout): a retry may work; a narrower spec
+  (fewer gages, forecasts or months) uses less memory.
 
 The teehr://guide/... resources explain TEEHR to users (concepts, evaluations, reading
 data, dashboards; teehr://guide/web/... the web app): use them to answer how-to
@@ -374,6 +387,18 @@ def _mentions(summary: dict[str, Any], dataset: str) -> bool:
     """Whether an evaluation reads ``dataset`` (``name`` or ``project.name``)."""
     names = [summary.get("primary", ""), *summary.get("secondary", [])]
     return any(n == dataset or n.split(".", 1)[-1] == dataset for n in names)
+
+
+def _quoted(keys: list[str]) -> str:
+    """Return keys as a SQL list of string literals."""
+    return ", ".join("'" + k.replace("'", "''") + "'" for k in keys)
+
+
+def _filtered(item: dict[str, Any], keys: list[str]) -> dict[str, Any]:
+    """Return a spec input keeping only those series (joined with any filter it has)."""
+    only = f"series_key IN ({_quoted(keys)})"
+    had = item.get("filter")
+    return {**item, "filter": f"({had}) AND ({only})" if had else only}
 
 
 def _natural(value: Any) -> tuple[tuple[int, Any], ...]:
@@ -657,6 +682,59 @@ def build_server(client: Client | None = None) -> MCPServer:
                 "warnings": plan.get("warnings") or []}  # fmt: skip
 
     @tool(_WRITE)
+    def copy_evaluation(
+        from_project: str,
+        evaluation: str,
+        to_project: str,
+        name: str,
+        gages: list[str] | None = None,
+        secondary: list[str] | None = None,
+    ) -> Any:
+        """Copy a saved evaluation (e.g. a shared one in platform) into one of the user's projects.
+
+        Its latest spec is saved under ``name`` in ``to_project``; run it with start_run.
+        Narrow the copy to what the user needs, so its run is small: ``gages`` keeps only
+        those primary series (keys such as "usgs-01646500") and, through the spec's
+        crosswalk, only the secondary series they pair with; ``secondary`` keeps only those
+        secondary datasets. Without them the copy reads everything the original does.
+        """
+        no = refused(to_project)
+        if no:
+            return no
+        try:
+            spec = json.loads(json.dumps(api.get_evaluation(from_project, evaluation)["spec"]))
+            spec["name"] = name
+            inputs = spec.setdefault("inputs", {})
+            listed = inputs.get("secondary") or []
+            items = listed if isinstance(listed, list) else [listed]
+            if secondary:
+                items = [i for i in items if _names(i)[0] in secondary
+                         or _names(i)[0].split(".", 1)[-1] in secondary]  # fmt: skip
+                if not items:
+                    return {"problem": f"none of {secondary} is among its secondary "
+                            f"datasets: {_names(listed)}"}  # fmt: skip
+            if gages:
+                inputs["primary"] = _filtered(inputs.get("primary") or {}, gages)
+                relation = (spec.get("pair") or {}).get("relation")
+                if relation:
+                    where, _, rel = relation.rpartition(".")
+                    found = api.distinct(where or from_project, rel, ["right_key"],
+                                         filter=f"left_key IN ({_quoted(gages)})")  # fmt: skip
+                    pairs = sorted({v[0] for v in found["values"] if v[0] is not None})
+                    if not pairs:
+                        return {"problem": f"{relation} pairs none of {gages}"}
+                    items = [_filtered(i, pairs) for i in items if isinstance(i, dict)]
+            inputs["secondary"] = items
+            saved = api.save_evaluation(to_project, name, spec)
+        except TeehrError as exc:
+            return _problem(exc)
+        plan = saved.get("plan") or {}
+        return _jsonable({**_keep(saved, ("slug", "version", "changed")),
+                          "copied_from": f"{from_project}.{evaluation}",
+                          "summary": _evaluation_summary(spec),
+                          "warnings": plan.get("warnings") or []})  # fmt: skip
+
+    @tool(_WRITE)
     def start_run(project: str, evaluation: str, full: bool = False) -> Any:
         """Run a saved evaluation's latest version; poll run_status until it ends.
 
@@ -705,13 +783,21 @@ def build_server(client: Client | None = None) -> MCPServer:
         return {"runs": _jsonable([_keep(r, keep) for r in runs[:shown]])}
 
     @tool(_READ)
-    def run_status(project: str, run_id: str, log_lines: int = LOG_TAIL) -> Any:
+    def run_status(
+        project: str, run_id: str, log_lines: int = LOG_TAIL, wait_seconds: int = 0
+    ) -> Any:
         """Get a run's status, its result or error once ended, and the end of its log.
 
-        ``log_lines``: how many of the log's last lines (0: none, for polling).
+        ``wait_seconds`` (at most 120): wait up to that long for the run to end before
+        answering, instead of polling. ``log_lines``: how many of the log's last lines
+        (0: none).
         """
         try:
             run = api.get_run(project, run_id)
+            deadline = time.monotonic() + max(0, min(wait_seconds, WAIT_MOST_SECONDS))
+            while run.get("status") not in ENDED and time.monotonic() < deadline:
+                time.sleep(WAIT_POLL_SECONDS)
+                run = api.get_run(project, run_id)
             lines: list[dict[str, Any]] = []
             keep = min(log_lines, MAX_ROWS)
             if keep > 0:
@@ -721,7 +807,7 @@ def build_server(client: Client | None = None) -> MCPServer:
             return _problem(exc)
         result = run.get("result")
         if isinstance(result, dict):
-            run["result"] = {k: v for k, v in result.items() if k not in RUN_RESULT_DROPPED}
+            run["result"] = {k: v for k, v in result.items() if k in RUN_RESULT_KEPT}
         run["log"] = [_clipped(f"{x['at'][:19]} {x['level']} {x['message']}") for x in lines]
         return _jsonable(run)
 
