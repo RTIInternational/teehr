@@ -41,8 +41,12 @@ def test_tools_are_flagged_read_or_write(server):
 
 def test_the_instructions_name_only_real_tools(server):
     tools = {t.name for t in asyncio.run(server.list_tools())}
+    listed = asyncio.run(server.list_tools())
+    arguments = {a for t in listed for a in t.input_schema.get("properties", {})}
     named = set(re.findall(r"\b[a-z]+(?:_[a-z]+)+\b", INSTRUCTIONS))
-    tool_like = named - {"primary_series_key", "kling_gupta_efficiency", "lead_time_bin"}
+    spec_words = {"primary_series_key", "kling_gupta_efficiency", "lead_time_bin",
+                  "water_year", "group_by"}  # fmt: skip
+    tool_like = named - spec_words - arguments
     assert tool_like <= tools, tool_like - tools
 
 
@@ -263,3 +267,38 @@ def test_natural_order():
 
     bins = ["(10h,11h]", "(all)", "(2h,3h]", None, "(0h,1h]"]
     assert sorted(bins, key=_natural) == ["(0h,1h]", "(2h,3h]", "(10h,11h]", "(all)", None]
+
+
+def test_stage_levels():
+    from teehr.mcp_server import _stage_summary
+
+    rolled = _stage_summary({"group_by": ["primary_series_key"], "metrics": ["kge"],
+                             "rollup": ["water_year", "quarter"]})  # fmt: skip
+    assert rolled == {"levels": {
+        "quarter": ["primary_series_key", "water_year", "quarter"],
+        "water_year": ["primary_series_key", "water_year"],
+        "all": ["primary_series_key"],
+    }, "metrics": ["kge"]}  # fmt: skip
+    sets = _stage_summary({"group_by": ["s"], "grouping_sets": [["lead"], []]})
+    assert sets["levels"] == {"lead": ["s", "lead"], "all": ["s"]}
+    assert _stage_summary({"group_by": ["s"]}) == {"group_by": ["s"], "metrics": []}
+
+
+def test_my_runs_and_quiet_polling(server, api):
+    call(server, "save_evaluation", project="flood", evaluation="kge", spec=SPEC)
+    mine = call(server, "start_run", project="flood", evaluation="kge")
+    theirs = call(server, "start_run", project="flood", evaluation="kge")
+    api.runs[mine["id"]].update(created_by="sub-alice", created_by_name="Alice")
+    api.runs[theirs["id"]].update(created_by="sub-bob", created_by_name="Bob")
+    found = call(server, "list_runs", mine=True)["runs"]
+    assert [(r["id"], r["created_by_name"]) for r in found] == [(mine["id"], "Alice")]
+    quiet = call(server, "run_status", project="flood", run_id=mine["id"], log_lines=0)
+    assert quiet["log"] == [] and quiet["status"] == "running"
+
+
+def test_saves_answer_briefly(server):
+    saved = call(server, "save_evaluation", project="flood", evaluation="kge", spec=SPEC)
+    assert saved == {"slug": "kge", "version": 1, "changed": True, "warnings": []}
+    dash = call(server, "save_dashboard", project="flood", dashboard="d",
+                spec={"title": "T", "panels": []})  # fmt: skip
+    assert "spec" not in dash and dash["name"] == "d"
