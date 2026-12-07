@@ -97,7 +97,7 @@ Panels read an evaluation's results, so they name its results columns. Two thing
 ### Variables
 
 Choices at the top of the page. Panels refer to them as `$name`: in `where` filters, in
-encodings (`y: $metric`) and in titles.
+encodings (`y: $metric`), in a `stat`'s `value.column`, and in titles.
 
 - `options`: a fixed list. Or `from: {evaluation, column, where}`: the distinct values of a column
   in an evaluation's latest results; its `where` may refer to variables defined above it, so
