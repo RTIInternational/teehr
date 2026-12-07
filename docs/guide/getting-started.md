@@ -100,7 +100,7 @@ inputs:
     dataset: public.usgs_inst_streamflow
   secondary:
     - dataset: public.nwm31_short_range
-    - dataset: public.nwm31_medium_range_mem1
+    - dataset: public.nwm31_medium_range
 pair:
   relation: public.usgs_nwm31
 aggregate:
@@ -143,9 +143,9 @@ teehr runs results <run id> -p my_project --out results.parquet
 ```
 run f327bf66-83f5-4ee2-8408-fdf48e0ad976 of nwm31_vs_usgs v1
 primary_series_key  secondary_dataset                count  kling_gupta_efficiency  ...
-usgs-01646500       public.nwm31_medium_range_mem1   48     -0.484285               ...
+usgs-01646500       public.nwm31_medium_range   48     -0.484285               ...
 usgs-01646500       public.nwm31_short_range         36     -0.37794                ...
-usgs-02087500       public.nwm31_medium_range_mem1   48     0.681233                ...
+usgs-02087500       public.nwm31_medium_range   48     0.681233                ...
 ```
 
 The run ID is in `teehr runs list nwm31_vs_usgs -p my_project`. Wide results read better as a
