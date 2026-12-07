@@ -59,6 +59,22 @@ with far fewer rows than its neighbours is a gap worth looking at.
 Platform admins: `teehr datasets inventory <timeseries> -p public` makes sure a timeseries
 registered before series inventories existed has one. It fills on the platform's next refresh.
 
+## Layer tiles
+
+```
+teehr datasets tiles huc10 -p my_project                       # build, and wait
+teehr datasets tiles huc10 -p my_project --out huc10.pmtiles   # download (built first if stale)
+teehr datasets tiles usgs_gages --status                       # the latest build
+```
+
+A layer's vector tiles are one [PMTiles](https://docs.protomaps.com/pmtiles/) archive, built by
+a job from the layer's table (writers). Nothing is built when the tiles are already of the
+table's current snapshot (`--force` rebuilds anyway; `--no-wait` returns at once). The archive
+opens in QGIS 3.32 or later (Layer > Add Layer > Add Vector Tile Layer) and other tools
+that read PMTiles. It holds one layer, named after the dataset, and each feature carries only
+`location_key` and `name`: join other attributes or results by `location_key`.
+`teehr datasets show` says when a layer's tiles were built.
+
 ## Options
 
 | Option | |

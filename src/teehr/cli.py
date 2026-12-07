@@ -1225,6 +1225,8 @@ def datasets_show(name: str, project: DataProjectOpt = "public") -> None:
         return
     meta = (record.get("timeseries") or record.get("layer") or record.get("crosswalk")
             or record.get("derived") or {})  # fmt: skip
+    if record["kind"] == "layer":
+        meta = {**meta, "tiles": _tiles_summary(meta.get("tiles"))}
     emit(
         {"name": record["name"], "kind": record["kind"], "table": record.get("table"),
          "key": record.get("key_columns"), "description": record.get("description"), **meta},
@@ -1340,6 +1342,115 @@ def datasets_inventory(name: str, project: DataProjectOpt = "public") -> None:
     record = state.api().ensure_inventory(owner, dataset)
     shown = ("name", "kind", "table", "description")
     emit(record if state.output == Output.JSON else {k: record.get(k) for k in shown})
+
+
+def _size(n: int | None) -> str | None:
+    """Bytes as e.g. ``2.1 MB``."""
+    if n is None:
+        return None
+    size = float(n)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1000 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1000
+    return None  # unreachable
+
+
+def _tiles_summary(tiles: dict[str, Any] | None) -> str:
+    """Describe a layer's built tiles in one line (``datasets show``)."""
+    if not tiles:
+        return "not built (teehr datasets tiles NAME)"
+    return (
+        f"{tiles['features']:,} features, {_size(tiles['bytes'])}, of snapshot "
+        f"{tiles['snapshot_id']}, built {_cell(tiles['built_at'])}"
+    )
+
+
+_TILES_OUTCOME = ["status", "features", "size", "snapshot_id", "current", "finished_at", "error"]
+
+
+def _tiles_outcome(build: dict[str, Any]) -> None:
+    """Print a tiles build: whole as JSON; in a table, its outcome."""
+    if state.output == Output.JSON:
+        emit(build)
+    else:
+        emit({**build, "size": _size(build.get("bytes"))}, _TILES_OUTCOME)
+    if build["status"] in ("failed", "cancelled"):
+        raise typer.Exit(1)
+
+
+def _tiles_download(project: str, layer: str, out: Path) -> None:
+    path = state.api().download_tiles(project, layer, out)
+    notes.print(f"Wrote {_size(path.stat().st_size)} to {path}", style="green")
+
+
+@datasets.command("tiles")
+def datasets_tiles(
+    name: str,
+    project: DataProjectOpt = "public",
+    out: Annotated[
+        Path | None,
+        typer.Option(
+            "--out", help="Download the archive to this .pmtiles file (built first if stale)."
+        ),
+    ] = None,
+    force: Annotated[
+        bool, typer.Option("--force", help="Build even if the tiles are current.")
+    ] = False,
+    wait: Annotated[bool, typer.Option("--wait/--no-wait", help="Wait for the build.")] = True,
+    status_only: Annotated[
+        bool, typer.Option("--status", help="Just show the latest build; build nothing.")
+    ] = False,
+) -> None:
+    """Build a layer's vector tiles (a PMTiles archive), or download them (--out).
+
+    Building needs write access and runs as a job; nothing starts when the tiles are
+    already of the table's current snapshot. --out downloads them (for QGIS and other
+    tools that read PMTiles), building first only if they're stale; each feature
+    carries only location_key and name.
+    """
+    owner, layer = _split_ref(name, project)
+    api = state.api()
+    if status_only:
+        _tiles_outcome(api.get_tiles(owner, layer))
+        return
+    if out is not None and not wait:
+        raise typer.BadParameter("--out waits for the build", param_hint="--no-wait")
+    if out is not None and not force:
+        try:
+            latest: dict[str, Any] | None = api.get_tiles(owner, layer)
+        except TeehrError as exc:
+            if exc.status != 404:
+                raise
+            latest = None
+        if latest and latest["status"] == "succeeded" and latest.get("current"):
+            _tiles_download(owner, layer, out)
+            return
+    try:
+        build = api.build_tiles(owner, layer, force=force)
+    except TeehrError as refused:
+        if out is None or refused.status != 403:
+            raise
+        # Can't rebuild stale tiles (a reader): the ones there are better than none.
+        try:
+            _tiles_download(owner, layer, out)
+        except TeehrError:
+            raise refused from None
+        notes.print(
+            f"These tiles are of an older snapshot; you can't rebuild them: {refused.detail}",
+            style="yellow",
+        )
+        return
+    if build["status"] == "succeeded":
+        notes.print("The tiles are already of the table's current snapshot (--force rebuilds).")
+    elif wait:
+        with notes.status(f"tiles {layer}: {build['status']}") as status:
+            build = api.wait_tiles(
+                owner, layer, lambda b: status.update(f"tiles {layer}: {b['status']}")
+            )
+    _tiles_outcome(build)
+    if out is not None:
+        _tiles_download(owner, layer, out)
 
 
 @datasets.command("create")
@@ -1580,7 +1691,10 @@ def run() -> None:
     try:
         app()
     except TeehrError as exc:
-        Console(stderr=True).print(escape(exc.detail), style="red")
+        err = Console(stderr=True)
+        err.print(escape(exc.detail), style="red")
+        if exc.code == "token_refresh_required":
+            err.print("Sign in again (teehr auth login) for a token with your project role.")
         sys.exit(1)
     except httpx.TransportError as exc:
         hint = ""

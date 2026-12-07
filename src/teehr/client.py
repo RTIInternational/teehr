@@ -33,12 +33,17 @@ ENDED = ("succeeded", "failed", "cancelled")
 
 
 class TeehrError(Exception):
-    """The API refused a request; ``status`` is its HTTP status, ``detail`` why."""
+    """The API refused a request; ``status`` is its HTTP status, ``detail`` why.
 
-    def __init__(self, status: int, detail: str):
+    ``code`` is the API's machine-readable reason, when it gives one (e.g.
+    ``token_refresh_required``).
+    """
+
+    def __init__(self, status: int, detail: str, code: str | None = None):
         super().__init__(f"{detail} (HTTP {status})")
         self.status = status
         self.detail = detail
+        self.code = code
 
 
 class NotSignedIn(TeehrError):
@@ -124,6 +129,15 @@ def _said_unit(resp: httpx.Response, asked: str | None) -> str | None:
     return said
 
 
+def _code(resp: httpx.Response) -> str | None:
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    code = body.get("code") if isinstance(body, dict) else None
+    return code if isinstance(code, str) else None
+
+
 def _detail(resp: httpx.Response) -> str:
     try:
         body = resp.json()
@@ -196,6 +210,11 @@ class Client:
                 raise NotSignedIn(self.api_url)
             headers["Authorization"] = f"Bearer {self.token}"
         resp = self._http.request(method, f"{self.api_url}{path}", headers=headers, **kwargs)
+        self._check(resp, method, path)
+        return resp
+
+    def _check(self, resp: httpx.Response, method: str, path: str) -> None:
+        """Raise :class:`TeehrError` for a redirect or an error (a read response)."""
         if resp.is_redirect:
             # Not followed: a redirect can drop the token or turn a POST into a GET.
             # Usually http:// sent to https://.
@@ -214,8 +233,7 @@ class Client:
                     f"{self.api_url} has no {method} {path.split('?')[0]}; "
                     "the API may be older than this client"
                 )
-            raise TeehrError(resp.status_code, detail)
-        return resp
+            raise TeehrError(resp.status_code, detail, _code(resp))
 
     # --- signing in: making a personal token (no token needed) -------------------
 
@@ -489,6 +507,167 @@ class Client:
             "PUT", f"/v1/projects/{project}/datasets/{dataset}/inventory"
         ).json()
         return record
+
+    def build_tiles(
+        self,
+        project: str,
+        layer: str,
+        *,
+        force: bool = False,
+        wait: bool = False,
+        on_update: Callable[[dict[str, Any]], None] | None = None,
+        interval: float = 3.0,
+    ) -> dict[str, Any]:
+        """Build a layer's vector tiles (a PMTiles archive) from its table (writers).
+
+        A job builds them. Nothing starts when they're already of the table's current
+        snapshot (unless ``force``): the latest build comes back, ``succeeded``. When a
+        build is going, that one comes back.
+
+        Parameters
+        ----------
+        project
+            The layer's project.
+        layer
+            The layer dataset.
+        force
+            Build even if the tiles are of the table's current snapshot.
+        wait
+            Wait for the build to end (see :meth:`wait_tiles`).
+        on_update
+            While waiting, called with the build at each poll.
+        interval
+            Seconds between polls.
+
+        Returns
+        -------
+        dict
+            The build: ``status`` (``queued``, ``running``, ``succeeded``, ``failed``),
+            and once built ``features``, ``bytes``, ``snapshot_id``; ``error`` if it
+            failed; ``current``: whether it's of the table's current snapshot.
+
+        Examples
+        --------
+        >>> build = client.build_tiles("my_project", "basins", wait=True)  # doctest: +SKIP
+        >>> build["status"], build["features"]  # doctest: +SKIP
+        ('succeeded', 1843)
+        """
+        build: dict[str, Any] = self._request(
+            "PUT",
+            f"/v1/projects/{project}/datasets/{layer}/tiles",
+            params={"force": "true"} if force else None,
+        ).json()
+        if wait and build["status"] not in ENDED:
+            return self.wait_tiles(project, layer, on_update, interval)
+        return build
+
+    def get_tiles(self, project: str, layer: str) -> dict[str, Any]:
+        """Return a layer's latest tiles build (404 if none was ever started).
+
+        Parameters
+        ----------
+        project
+            The layer's project.
+        layer
+            The layer dataset.
+
+        Returns
+        -------
+        dict
+            The build, as :meth:`build_tiles` returns it.
+
+        Examples
+        --------
+        >>> client.get_tiles("public", "usgs_gages")["current"]  # doctest: +SKIP
+        True
+        """
+        build: dict[str, Any] = self._request(
+            "GET", f"/v1/projects/{project}/datasets/{layer}/tiles"
+        ).json()
+        return build
+
+    def wait_tiles(
+        self,
+        project: str,
+        layer: str,
+        on_update: Callable[[dict[str, Any]], None] | None = None,
+        interval: float = 3.0,
+    ) -> dict[str, Any]:
+        """Wait for a layer's latest tiles build to end; ``on_update`` sees each poll.
+
+        Parameters
+        ----------
+        project
+            The layer's project.
+        layer
+            The layer dataset.
+        on_update
+            Called with the build at each poll.
+        interval
+            Seconds between polls.
+
+        Returns
+        -------
+        dict
+            The ended build, as :meth:`build_tiles` returns it.
+
+        Examples
+        --------
+        >>> client.wait_tiles("my_project", "basins")["status"]  # doctest: +SKIP
+        'succeeded'
+        """
+        while True:
+            build = self.get_tiles(project, layer)
+            if on_update:
+                on_update(build)
+            if build["status"] in ENDED:
+                return build
+            time.sleep(interval)
+
+    def download_tiles(self, project: str, layer: str, path: Path | str) -> Path:
+        """Download a layer's vector tiles, its latest built PMTiles archive, to a file.
+
+        Streamed to disk; ``path`` is replaced only once the whole archive is in. The
+        archive has one layer, named after the dataset, and each feature carries only
+        ``location_key`` and ``name``. QGIS and other tools that read PMTiles open it.
+
+        Parameters
+        ----------
+        project
+            The layer's project.
+        layer
+            The layer dataset.
+        path
+            Where to write it, e.g. ``basins.pmtiles``.
+
+        Returns
+        -------
+        Path
+            ``path``.
+
+        Examples
+        --------
+        >>> client.download_tiles("public", "usgs_gages", "gages.pmtiles")  # doctest: +SKIP
+        PosixPath('gages.pmtiles')
+        """
+        if not self.token:
+            raise NotSignedIn(self.api_url)
+        target = Path(path)
+        part = target.with_name(target.name + ".part")
+        where = f"/v1/projects/{project}/datasets/{layer}/tiles.pmtiles"
+        headers = {"Authorization": f"Bearer {self.token}"}
+        with self._http.stream("GET", f"{self.api_url}{where}", headers=headers) as resp:
+            if resp.is_redirect or resp.status_code >= 400:
+                resp.read()
+                self._check(resp, "GET", where)
+            try:
+                with part.open("wb") as f:
+                    for chunk in resp.iter_bytes(1 << 20):
+                        f.write(chunk)
+                part.replace(target)
+            finally:
+                part.unlink(missing_ok=True)
+        return target
 
     def read(
         self,
