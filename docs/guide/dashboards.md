@@ -35,7 +35,7 @@ Comments in a YAML spec aren't kept: dashboards are stored as JSON.
 
 A spec has a `title`, an optional `description` and `unit` (the panels' unit unless a panel
 gives one), `variables` and `panels`. The full JSON Schema is `DashboardSpec` in the API's
-`/docs`.
+`/docs` (for agents, `teehr mcp`'s `teehr://dashboard/schema`).
 
 ```yaml
 title: NWM 3.1 short range at USGS gages

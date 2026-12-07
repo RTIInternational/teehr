@@ -135,7 +135,8 @@ def read(server, uri):
 
 def test_resources(server):
     uris = {str(r.uri) for r in asyncio.run(server.list_resources())}
-    assert uris == {
+    sections = {u for u in uris if u.startswith("teehr://spec/guide/")}
+    assert uris - sections == {
         "teehr://spec/schema", "teehr://spec/guide", "teehr://dashboard/schema",
         "teehr://metrics", "teehr://guide/overview", "teehr://guide/concepts",
         "teehr://guide/evaluations", "teehr://guide/reading", "teehr://guide/dashboards",
@@ -143,6 +144,7 @@ def test_resources(server):
         "teehr://guide/web/uploads", "teehr://guide/web/evaluations",
         "teehr://guide/web/dashboards",
     }  # fmt: skip
+    assert {"teehr://spec/guide/inputs", "teehr://spec/guide/aggregate"} <= sections
     spec = json.loads(read(server, "teehr://spec/schema"))
     assert spec["title"] == "EvaluationSpec" and set(spec["$defs"]) == {"Inputs", "Input"}
     assert spec["$defs"]["Inputs"]["properties"]["primary"] == {"$ref": "#/$defs/Input"}
@@ -150,7 +152,10 @@ def test_resources(server):
     metrics = json.loads(read(server, "teehr://metrics"))
     assert metrics[0]["aliases"] == ["kge"]
     assert "## Writing a dashboard spec" in read(server, "teehr://guide/dashboards")
-    assert read(server, "teehr://spec/guide").startswith("<!-- Copied from RTIInternational")
+    index = read(server, "teehr://spec/guide")
+    assert all(u in index for u in sections)  # the index lists every section
+    assert "verirace spec validate" not in read(server, "teehr://spec/guide/example")
+    assert read(server, "teehr://spec/guide/pair").startswith("### `pair`")
 
 
 def test_every_resource_the_instructions_name_exists(server):
@@ -175,3 +180,86 @@ def test_schema_is_standalone(api):
     assert "$defs" not in client.schema("DashboardSpec")
     with pytest.raises(TeehrError, match="no schema 'Nope'"):
         client.schema("Nope")
+
+
+def test_list_evaluations_says_what_each_covers(server):
+    spec = {
+        "inputs": {"primary": {"dataset": "public.usgs"},
+                   "secondary": [{"dataset": "public.nwm31_short_range"}]},
+        "pair": {"relation": "public.usgs_nwm31"},
+        "fields": [{"name": "lead_time_bin", "fn": "lead_time_bins", "width": "PT6H"}],
+        "aggregate": [{"group_by": ["primary_series_key", "lead_time_bin"],
+                       "metrics": ["kge", {"name": "median", "of": "kge"}]}],
+    }  # fmt: skip
+    call(server, "save_evaluation", project="flood", evaluation="sr", spec=spec)
+    call(server, "save_evaluation", project="flood", evaluation="other", spec=SPEC)
+    found = call(server, "list_evaluations", project="flood", dataset="nwm31_short_range")
+    assert found["evaluations"] == [{
+        "evaluation": "sr", "version": 1, "primary": "public.usgs",
+        "secondary": ["public.nwm31_short_range"], "pair": "public.usgs_nwm31",
+        "fields": ["lead_time_bin"],
+        "stages": [{"group_by": ["primary_series_key", "lead_time_bin"],
+                    "metrics": ["kge", "median(kge)"]}],
+        "last_run": None,
+    }]  # fmt: skip
+    assert len(call(server, "list_evaluations", project="flood")["evaluations"]) == 2
+
+
+def test_run_status_leaves_out_input_snapshots(server, api):
+    call(server, "save_evaluation", project="flood", evaluation="kge", spec=SPEC)
+    run = call(server, "start_run", project="flood", evaluation="kge")
+    api.runs[run["id"]].update(
+        status="succeeded",
+        result={"rows": 7053, "input_states": {f"2001-{m:02d}": m for m in range(1, 13)}},
+    )
+    status = call(server, "run_status", project="flood", run_id=run["id"])
+    assert status["result"] == {"rows": 7053}
+
+
+def test_long_log_lines_are_clipped():
+    from teehr.mcp_server import LOG_LINE_CHARS, _clipped
+
+    assert _clipped("short") == "short"
+    long = _clipped("x" * (LOG_LINE_CHARS + 50))
+    assert long.endswith("… (50 more characters)") and len(long) < LOG_LINE_CHARS + 30
+
+
+def test_runs_across_projects(server, api):
+    call(server, "save_evaluation", project="flood", evaluation="kge", spec=SPEC)
+    run = call(server, "start_run", project="flood", evaluation="kge")
+    api.runs[run["id"]]["status"] = "failed"
+    found = call(server, "list_runs", status="failed")["runs"]
+    assert [(r["id"], r["project"]) for r in found] == [(run["id"], "flood")]
+
+
+def test_metrics_short_unless_named(server):
+    short = call(server, "list_metrics")["metrics"]
+    assert short[0] == {"name": "kling_gupta_efficiency", "aliases": ["kge"],
+                        "family": "efficiency"}  # fmt: skip
+    named = call(server, "list_metrics", names=["kge", "nope"])
+    assert [m["name"] for m in named["metrics"]] == ["kling_gupta_efficiency"]
+    assert named["metrics"][0]["description"] and named["unknown"] == ["nope"]
+
+
+def test_unasked_reads_leave_out_geometry(server):
+    page = call(server, "read_rows", dataset="gauges", limit=1)
+    assert page["left_out"]["binary"] == ["geometry"]
+    assert not any(c.startswith("geometry") for c in page["columns"])
+
+
+def test_results_sorted_naturally(server, api):
+    call(server, "save_evaluation", project="flood", evaluation="kge", spec=SPEC)
+    run = call(server, "start_run", project="flood", evaluation="kge")
+    api.runs[run["id"]].update(status="succeeded")
+    top = call(server, "get_results", project="flood", run_id=run["id"],
+               columns=["primary_series_key", "kge"], sort=["-kge"], limit=2)  # fmt: skip
+    assert [r[0] for r in top["rows"]] == ["usgs-249", "usgs-248"] and top["more"]
+    bad = call(server, "get_results", project="flood", run_id=run["id"], sort=["nope"])
+    assert "can't sort" in bad["problem"]
+
+
+def test_natural_order():
+    from teehr.mcp_server import _natural
+
+    bins = ["(10h,11h]", "(all)", "(2h,3h]", None, "(0h,1h]"]
+    assert sorted(bins, key=_natural) == ["(0h,1h]", "(2h,3h]", "(10h,11h]", "(all)", None]

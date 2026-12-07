@@ -14,7 +14,7 @@ inputs:
     dataset: public.usgs_inst_streamflow
   secondary:
     - dataset: public.nwm31_short_range
-    - dataset: public.nwm31_medium_range_mem1
+    - dataset: public.nwm31_medium_range
       filter: "hour(reference_time) = 0"
 pair:
   relation: public.usgs_nwm31
@@ -163,7 +163,7 @@ The spec plans.
 unit: [cft_i]/s
   primary: public.usgs_inst_streamflow (observed, streamflow, in m3/s)
   secondary: public.nwm31_short_range (forecast, streamflow, in m3/s)
-  secondary: public.nwm31_medium_range_mem1 (forecast, streamflow, in m3/s)
+  secondary: public.nwm31_medium_range (forecast, streamflow, in m3/s)
   crosswalk: public.usgs_nwm31
   stage 1: by primary_series_key, secondary_dataset -> count, kling_gupta_efficiency,
 nash_sutcliffe_efficiency, root_mean_square_error, relative_bias, pearson_correlation
