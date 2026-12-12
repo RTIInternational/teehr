@@ -14,6 +14,9 @@ client.list_projects()
 Or give the API and a token directly: `Client("https://control-plane.teehr.rtiamanzi.org",
 "tpat_...")`.
 
+On TEEHR Cloud's JupyterHub, the v1 image has `teehr` installed and set up: see
+[Jupyter](jupyter.md).
+
 ## Reading data
 
 Reads return Arrow tables (`pyarrow.Table`); `.to_pandas()` turns one into a DataFrame (with

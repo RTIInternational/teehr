@@ -31,6 +31,7 @@ docs are at `/docs` on the API's address).
 | [Dashboards](dashboards.md) | Keep dashboards over your results as specs: list, copy, edit, save |
 | [Tokens and access](tokens.md) | Sign in on other computers, use tokens in scripts and CI, revoke them |
 | [Python](python.md) | Do all of the above from Python |
+| [Jupyter](jupyter.md) | Use `teehr` in a notebook on TEEHR Cloud's JupyterHub |
 | [AI agents (MCP)](agents.md) | Let Claude, Copilot or Cursor find data, run evaluations and build dashboards for you |
 
 Reference:
