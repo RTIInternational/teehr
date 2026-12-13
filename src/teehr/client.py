@@ -172,6 +172,9 @@ class Client:
         with a self-signed one).
     http
         An ``httpx.Client`` to use instead of a new one (tests).
+    auth
+        Signs each request in place of ``token``: e.g. the hosted MCP server's, which sends
+        the current MCP request's own token (:mod:`teehr.mcp_server`).
     """
 
     def __init__(
@@ -182,9 +185,11 @@ class Client:
         verify: bool = True,
         http: httpx.Client | None = None,
         timeout: float = 60.0,
+        auth: httpx.Auth | None = None,
     ):
         self.api_url = api_url.rstrip("/")
         self.token = token
+        self._auth = auth
         self._http = http or httpx.Client(
             verify=verify, timeout=timeout, headers={"User-Agent": USER_AGENT}
         )
@@ -201,15 +206,24 @@ class Client:
             raise NotSignedIn(api_url)
         return cls(saved.api_url, saved.token, verify=saved.verify)
 
+    def _sign(self, headers: dict[str, str]) -> None:
+        """Add the token to a request's headers (an ``auth`` hook signs it instead)."""
+        if self._auth is not None:
+            return
+        if not self.token:
+            raise NotSignedIn(self.api_url)
+        headers["Authorization"] = f"Bearer {self.token}"
+
     def _request(
         self, method: str, path: str, *, auth: bool = True, **kwargs: Any
     ) -> httpx.Response:
         headers = dict(kwargs.pop("headers", None) or {})
         if auth:
-            if not self.token:
-                raise NotSignedIn(self.api_url)
-            headers["Authorization"] = f"Bearer {self.token}"
-        resp = self._http.request(method, f"{self.api_url}{path}", headers=headers, **kwargs)
+            self._sign(headers)
+        resp = self._http.request(
+            method, f"{self.api_url}{path}", headers=headers,
+            auth=self._auth if auth and self._auth else httpx.USE_CLIENT_DEFAULT, **kwargs,
+        )  # fmt: skip
         self._check(resp, method, path)
         return resp
 
@@ -650,13 +664,15 @@ class Client:
         >>> client.download_tiles("public", "usgs_gages", "gages.pmtiles")  # doctest: +SKIP
         PosixPath('gages.pmtiles')
         """
-        if not self.token:
-            raise NotSignedIn(self.api_url)
+        headers: dict[str, str] = {}
+        self._sign(headers)
         target = Path(path)
         part = target.with_name(target.name + ".part")
         where = f"/v1/projects/{project}/datasets/{layer}/tiles.pmtiles"
-        headers = {"Authorization": f"Bearer {self.token}"}
-        with self._http.stream("GET", f"{self.api_url}{where}", headers=headers) as resp:
+        with self._http.stream(
+            "GET", f"{self.api_url}{where}", headers=headers,
+            auth=self._auth or httpx.USE_CLIENT_DEFAULT,
+        ) as resp:  # fmt: skip
             if resp.is_redirect or resp.status_code >= 400:
                 resp.read()
                 self._check(resp, "GET", where)
