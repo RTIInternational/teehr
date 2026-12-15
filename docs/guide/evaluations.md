@@ -66,7 +66,7 @@ the same time ([periods](concepts.md#periods-the-time-a-value-covers)). Each mat
 
 | primary_series_key | secondary_series_key | secondary_dataset | reference_time | value_time | primary_value | secondary_value |
 | --- | --- | --- | --- | --- | --- | --- |
-| usgs-01646500 | nwm31-4512772 | public.nwm31_short_range | 2026-10-11 06:00 | 2026-10-11 09:00 | 412.3 | 398.0 |
+| usgs-01646500 | 4512772 | public.nwm31_short_range | 2026-10-11 06:00 | 2026-10-11 09:00 | 412.3 | 398.0 |
 
 `secondary_dataset` says which product a pair came from, so one evaluation compares several
 models or forecast products side by side. Fields add columns to the pairs (a `lead_time_bin` of

@@ -39,9 +39,10 @@ A **dataset** is one table. There are a few kinds:
   `right_key`), e.g. a USGS gage to its NWM reach.
 - **Table:** anything else, including what runs write (results, pairs, state).
 
-A **series** is one time series in a dataset, named by its **series key**, e.g. `usgs-01646500`
-(one gage) or `nwm31-8786017` (one NWM v3.1 reach). Keys say where they come from, including the
-model version, so a crosswalk for one NWM version can't silently pair another's reaches.
+A **series** is one time series in a dataset, named by its **series key**: the source's own ID,
+lowercased, e.g. `usgs-01646500` (one gage) or `8786017` (one NWM v3.1 reach). The dataset says
+which source and version a key is from, and a crosswalk is tied to its datasets' series tables, so
+a crosswalk for one NWM version can't silently pair another's reaches.
 
 ```mermaid
 erDiagram
@@ -133,7 +134,7 @@ That lets an evaluation work by place:
 ## Crosswalks
 
 A **crosswalk** says which secondary series go with which primary series: `left_key` is the
-primary side (e.g. `usgs-01646500`), `right_key` the secondary (`nwm31-4512772`). A spec names it
+primary side (e.g. `usgs-01646500`), `right_key` the secondary (`4512772`). A spec names it
 in `pair: {relation: public.usgs_nwm31}`. It must link the series tables of the evaluation's
 inputs; a crosswalk for other series (say NWM 3.0's) is refused when you plan:
 
