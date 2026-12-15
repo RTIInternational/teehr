@@ -135,8 +135,8 @@ That lets an evaluation work by place:
 
 A **crosswalk** says which secondary series go with which primary series: `left_key` is the
 primary side (e.g. `usgs-01646500`), `right_key` the secondary (`4512772`). A spec names it
-in `pair: {relation: public.usgs_nwm31}`. It must link the series tables of the evaluation's
-inputs; a crosswalk for other series (say NWM 3.0's) is refused when you plan:
+in `pair: {relation: public.usgs_nwm31}`. It must link the primary input's series table to each
+secondary's; a crosswalk for other series (say NWM 3.0's) is refused when you plan:
 
 ```
 pair.relation: relation 'public.usgs_nwm30' links public.usgs_inst_streamflow_series to
@@ -144,7 +144,8 @@ public.nwm30_short_range_series, not the primary input's series to every seconda
 ```
 
 When both sides use the same keys (your model run at the gages), `pair: {on_attribute:
-series_key}` needs no crosswalk.
+series_key}` needs no crosswalk, as long as both are in the same location layer: keys pair only
+within one.
 
 ## Evaluations
 
