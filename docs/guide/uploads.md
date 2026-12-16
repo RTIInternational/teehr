@@ -136,8 +136,9 @@ inputs:
 pair: {relation: usgs_my_model}
 ```
 
-If your model's series keys are the gages' own (`usgs-01646500`), no crosswalk is needed:
-`pair: {on_attribute: series_key}`.
+If your model's series keys are the gages' own (`usgs-01646500`), no crosswalk is needed: upload
+it in the gages' layer (`--layer public.usgs_gages`) and pair with `pair: {on_attribute:
+series_key}`. Keys pair only within a layer, so without it nothing pairs.
 
 ### Example: metrics per basin
 
