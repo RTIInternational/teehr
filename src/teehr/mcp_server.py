@@ -16,27 +16,57 @@ What the server adds to the API:
 
 Uploads and project administration (projects, members, tokens) are left to the CLI and
 the web app.
+
+Two transports: stdio (``teehr mcp``, as the signed-in user) and streamable HTTP
+(``teehr mcp --http``, hosted at ``mcp.<host>``, ADR-0024 in teehr-cloud-core). Over HTTP every
+request carries its caller's bearer token, an access token from Keycloak or a personal token;
+the API checks it (:class:`ApiTokenVerifier`) and every tool calls the API with it, so a hosted
+server holds no credentials of its own. Clients without a token get a 401 pointing at the
+protected resource metadata (RFC 9728), which names Keycloak to sign in with.
 """
 
 from __future__ import annotations
 
+import base64
 import functools
+import hashlib
 import json
+import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
+import httpx
 import pyarrow as pa
+from mcp.server.auth.middleware.auth_context import get_access_token
+from mcp.server.auth.provider import AccessToken, TokenVerifier
+from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from teehr.client import ENDED, Client, TeehrError
 
-__all__ = ["INSTRUCTIONS", "MAX_ROWS", "SAMPLE_ROWS", "build_server"]
+__all__ = [
+    "INSTRUCTIONS",
+    "MAX_ROWS",
+    "SAMPLE_ROWS",
+    "ApiTokenVerifier",
+    "build_server",
+    "caller_client",
+    "http_app",
+    "serve_http",
+]
+
+#: Each tool call, when hosted: the tool, who called it, how it went, how long it took.
+calls = logging.getLogger("teehr.mcp.calls")
 
 #: Rows a tool returns from a table by default, and at most.
 SAMPLE_ROWS, MAX_ROWS = 50, 500
@@ -411,14 +441,23 @@ def _natural(value: Any) -> tuple[tuple[int, Any], ...]:
     return tuple((0, float(p)) if i % 2 else (1, p) for i, p in enumerate(parts) if p != "")
 
 
-def build_server(client: Client | None = None) -> MCPServer:
+def build_server(
+    client: Client | None = None,
+    *,
+    auth: AuthSettings | None = None,
+    token_verifier: TokenVerifier | None = None,
+) -> MCPServer:
     """Build the MCP server around an API client (default: the signed-in user's).
 
     Parameters
     ----------
     client
         The API client every tool calls. ``None``: :meth:`Client.from_config`, the token
-        ``teehr auth login`` saved (or ``TEEHR_API_URL`` and ``TEEHR_TOKEN``).
+        ``teehr auth login`` saved (or ``TEEHR_API_URL`` and ``TEEHR_TOKEN``). Hosted, it's
+        :func:`caller_client`.
+    auth, token_verifier
+        Hosted: every request must carry a token ``token_verifier`` accepts
+        (:func:`http_app`).
 
     Returns
     -------
@@ -448,7 +487,13 @@ def build_server(client: Client | None = None) -> MCPServer:
         description="Hydrologic forecast evaluation: datasets, evaluations, runs, dashboards.",
         instructions=INSTRUCTIONS,
         log_level="WARNING",
+        auth=auth,
+        token_verifier=token_verifier,
     )
+
+    @server.custom_route("/healthz", methods=["GET"], include_in_schema=False)  # type: ignore[untyped-decorator]
+    async def healthz(request: Request) -> JSONResponse:
+        return JSONResponse({"status": "ok"})
 
     def tool(annotations: ToolAnnotations) -> Callable[[Callable[..., Any]], Any]:
         """Register a tool whose result goes out as compact JSON (the library's is indented)."""
@@ -456,7 +501,16 @@ def build_server(client: Client | None = None) -> MCPServer:
         def register(fn: Callable[..., Any]) -> Any:
             @functools.wraps(fn)
             def compact(*args: Any, **kwargs: Any) -> str:
-                return json.dumps(fn(*args, **kwargs), separators=(",", ":"), default=str)
+                started, status = time.perf_counter(), "error"
+                try:
+                    result = fn(*args, **kwargs)
+                    status = "problem" if isinstance(result, dict) and "problem" in result else "ok"
+                    return json.dumps(result, separators=(",", ":"), default=str)
+                finally:
+                    access = get_access_token()
+                    calls.info("tool=%s user=%s status=%s ms=%d", fn.__name__,
+                               access.subject if access else "-", status,
+                               (time.perf_counter() - started) * 1000)  # fmt: skip
 
             return server.tool(annotations=annotations)(compact)
 
@@ -1026,3 +1080,166 @@ def build_server(client: Client | None = None) -> MCPServer:
         )
 
     return server
+
+
+# -- hosted over HTTP (ADR-0024 phase 2) -----------------------------------------------------
+#: How long a checked token is trusted before the API is asked again (at most its expiry).
+TOKEN_CACHE_S = 60
+
+
+def _jwt_expiry(token: str) -> int | None:
+    """Return a JWT's ``exp`` claim (unverified: only to cap caching), or ``None``."""
+    try:
+        payload = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        return int(claims["exp"])
+    except (IndexError, ValueError, KeyError, TypeError):
+        return None
+
+
+class ApiTokenVerifier(TokenVerifier):
+    """Checks a bearer token by asking the API who it belongs to (``GET /v1/me``).
+
+    The API does every check (an access token's signature, issuer, audience and expiry, a
+    personal token's revocation), so the server accepts exactly what the API does. With
+    ``required_role``, the caller must also hold that realm role (e.g. ``mcp-user``: who may
+    use the hosted server). Answers are cached for :data:`TOKEN_CACHE_S`, never past the
+    token's own expiry.
+
+    Examples
+    --------
+    >>> verifier = ApiTokenVerifier("http://cp:8000", required_role="mcp-user")  # doctest: +SKIP
+    """
+
+    def __init__(
+        self,
+        api_url: str,
+        required_role: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.http = httpx.AsyncClient(base_url=api_url, timeout=10, transport=transport)
+        self.required_role = required_role or None
+        self._cache: dict[str, tuple[float, AccessToken | None]] = {}
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        """Return the token's caller, or ``None`` (a 401) if the API or the role refuses it."""
+        key, now = hashlib.sha256(token.encode()).hexdigest(), time.time()
+        cached = self._cache.get(key)
+        if cached and cached[0] > now:
+            return cached[1]
+        resp = await self.http.get("/v1/me", headers={"Authorization": f"Bearer {token}"})
+        if resp.status_code != 200:
+            return None
+        me = resp.json()
+        expires = _jwt_expiry(token)
+        access: AccessToken | None = AccessToken(
+            token=token,
+            client_id="personal" if token.startswith("tpat_") else "oidc",
+            scopes=list((me.get("token") or {}).get("scopes") or []),
+            expires_at=expires,
+            subject=me.get("username") or me.get("subject"),
+        )
+        if self.required_role and self.required_role not in (me.get("roles") or []):
+            calls.info("refused user=%s: no %s role", me.get("username"), self.required_role)
+            access = None
+        self._cache = {k: v for k, v in self._cache.items() if v[0] > now}
+        self._cache[key] = (min(now + TOKEN_CACHE_S, expires or float("inf")), access)
+        return access
+
+
+class _CallerAuth(httpx.Auth):
+    """Sends the current MCP request's own bearer token to the API."""
+
+    def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
+        access = get_access_token()
+        if access is not None:
+            request.headers["authorization"] = f"Bearer {access.token}"
+        yield request
+
+
+def caller_client(api_url: str, transport: httpx.BaseTransport | None = None) -> Client:
+    """Return an API client calling as whoever made the current MCP request (one pool).
+
+    Examples
+    --------
+    >>> api = caller_client("http://teehr-control-plane:8000")  # doctest: +SKIP
+    """
+    http = httpx.Client(timeout=120, transport=transport)
+    return Client(api_url, http=http, auth=_CallerAuth())
+
+
+def http_app(
+    api_url: str,
+    public_url: str,
+    issuer: str,
+    *,
+    required_role: str | None = None,
+    transport: httpx.BaseTransport | None = None,
+    verify_transport: httpx.AsyncBaseTransport | None = None,
+) -> Any:
+    """Return the hosted server as an ASGI app: MCP at ``public_url``'s path.
+
+    Parameters
+    ----------
+    api_url
+        The control plane, as the server reaches it (e.g. its in-cluster address).
+    public_url
+        Where clients reach the server, e.g. ``https://mcp.teehr.example.org/mcp``. Requests
+        must come to its host (and browsers from its origin).
+    issuer
+        Where clients sign in: Keycloak's realm, e.g. ``https://auth.example.org/realms/teehr``.
+    required_role
+        A realm role callers must hold (None: any signed-in user).
+
+    Returns
+    -------
+    Starlette
+        Stateless (no sessions), so it can restart or run as several replicas.
+
+    Examples
+    --------
+    >>> app = http_app("http://teehr-control-plane:8000", "https://mcp.example.org/mcp",
+    ...                "https://auth.example.org/realms/teehr", required_role="mcp-user")
+    """
+    url = urlsplit(public_url)
+    server = build_server(
+        caller_client(api_url, transport),
+        auth=AuthSettings(
+            issuer_url=issuer,  # type: ignore[arg-type]
+            resource_server_url=public_url,  # type: ignore[arg-type]
+            validate_token_resource=False,  # the API checks the audience
+        ),
+        token_verifier=ApiTokenVerifier(api_url, required_role, verify_transport),
+    )
+    return server.streamable_http_app(
+        streamable_http_path=url.path or "/mcp",
+        stateless_http=True,
+        json_response=True,
+        transport_security=TransportSecuritySettings(
+            allowed_hosts=[url.netloc],
+            allowed_origins=[f"{url.scheme}://{url.netloc}"],
+        ),
+    )
+
+
+def serve_http(
+    api_url: str,
+    public_url: str,
+    issuer: str,
+    *,
+    required_role: str | None = None,
+    port: int = 8000,
+) -> None:
+    """Serve over streamable HTTP (``teehr mcp --http``), logging each tool call.
+
+    Examples
+    --------
+    >>> serve_http("http://teehr-control-plane:8000", "https://mcp.example.org/mcp",
+    ...            "https://auth.example.org/realms/teehr")  # doctest: +SKIP
+    """
+    import uvicorn
+
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(message)s")
+    calls.setLevel(logging.INFO)
+    app = http_app(api_url, public_url, issuer, required_role=required_role)
+    uvicorn.run(app, host="0.0.0.0", port=port, proxy_headers=True, log_level="warning")

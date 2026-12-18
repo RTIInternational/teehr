@@ -1668,12 +1668,40 @@ def _names(columns: str) -> list[str]:
 
 
 @app.command("mcp")
-def mcp_cmd() -> None:
-    """Serve TEEHR Cloud to an AI agent over MCP (stdio), as the signed-in user.
+def mcp_cmd(
+    http: Annotated[
+        bool, typer.Option("--http", help="Serve over streamable HTTP (hosted), not stdio.")
+    ] = False,
+    public_url: Annotated[
+        str | None,
+        typer.Option(
+            envvar="TEEHR_MCP_PUBLIC_URL",
+            help="--http: where clients reach it, e.g. https://mcp.example.org/mcp.",
+        ),
+    ] = None,
+    issuer: Annotated[
+        str | None,
+        typer.Option(
+            envvar="TEEHR_MCP_ISSUER", help="--http: where clients sign in (Keycloak's realm URL)."
+        ),
+    ] = None,
+    required_role: Annotated[
+        str | None,
+        typer.Option(
+            envvar="TEEHR_MCP_REQUIRED_ROLE",
+            help="--http: a realm role callers must hold (default: anyone signed in).",
+        ),
+    ] = None,
+    port: Annotated[int, typer.Option(envvar="TEEHR_MCP_PORT", help="--http: port.")] = 8000,
+) -> None:
+    """Serve TEEHR Cloud to an AI agent over MCP, as the user.
 
-    An MCP client (Claude Code, Claude Desktop, VS Code, Cursor) starts this; it isn't
-    run by hand. Needs the mcp extra: pip install "teehr[mcp]".
-    """
+    Over stdio (the default) as the signed-in user: an MCP client (Claude Code, Claude
+    Desktop, VS Code, Cursor) starts this; it isn't run by hand. With --http, hosted
+    (ADR-0024 in teehr-cloud-core): each request signs in as its caller, and the API is
+    --api (or TEEHR_API_URL), e.g. the control plane's in-cluster address. Needs the mcp
+    extra: pip install "teehr[mcp]".
+    """  # fmt: skip
     try:
         from teehr import mcp_server
     except ImportError as exc:
@@ -1683,7 +1711,13 @@ def mcp_cmd() -> None:
     import logging
 
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    mcp_server.build_server(state.api()).run("stdio")
+    if not http:
+        mcp_server.build_server(state.api()).run("stdio")
+        return
+    api_url = state.api_url or config.default_api()
+    if not (api_url and public_url and issuer):
+        raise typer.BadParameter("--http needs the API (--api), --public-url and --issuer")
+    mcp_server.serve_http(api_url, public_url, issuer, required_role=required_role, port=port)
 
 
 def run() -> None:
